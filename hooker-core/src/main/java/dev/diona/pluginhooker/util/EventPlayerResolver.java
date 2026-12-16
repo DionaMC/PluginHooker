@@ -75,6 +75,12 @@ public final class EventPlayerResolver {
                     Object res = mh.invokeExact(ev);
                     return res instanceof Player p ? p : null;
                 } catch (Throwable t) {
+                    HookLog.warnOnce(
+                            EventPlayerResolver.class,
+                            "extract:" + eventClass.getName() + ":" + t.getClass().getName(),
+                            "Failed to extract Player from custom event " + eventClass.getName(),
+                            t
+                    );
                     return null;
                 }
             });
@@ -187,7 +193,13 @@ public final class EventPlayerResolver {
                     method.setAccessible(true);
                     return LOOKUP.unreflect(method)
                             .asType(MethodType.methodType(Object.class, Event.class));
-                } catch (IllegalAccessException ignored) {
+                } catch (IllegalAccessException e) {
+                    HookLog.warnOnce(
+                            EventPlayerResolver.class,
+                            "bindMethod:" + eventClass.getName() + ":" + method.getName(),
+                            "Failed to bind player getter " + eventClass.getName() + "#" + method.getName(),
+                            e
+                    );
                 }
             }
         }
@@ -203,7 +215,13 @@ public final class EventPlayerResolver {
                         field.setAccessible(true);
                         return LOOKUP.unreflectGetter(field)
                                 .asType(MethodType.methodType(Object.class, Event.class));
-                    } catch (IllegalAccessException ignored) {
+                    } catch (IllegalAccessException e) {
+                        HookLog.warnOnce(
+                                EventPlayerResolver.class,
+                                "bindField:" + eventClass.getName() + ":" + field.getName(),
+                                "Failed to bind player field " + c.getName() + "." + field.getName(),
+                                e
+                        );
                     }
                 }
             }

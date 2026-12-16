@@ -390,4 +390,66 @@ class PlayerChannelResolverTest {
             buf.release();
         }
     }
+
+    public static final class FailingRestorePacketSendEvent extends PacketSendEvent {
+        public FailingRestorePacketSendEvent(Object byteBuf) {
+            super(byteBuf);
+        }
+
+        @Override
+        public void setByteBuf(Object byteBuf) {
+            throw new IllegalStateException("simulated setByteBuf failure");
+        }
+    }
+
+    @Test
+    void logsDeduplicatedWarningsForUnexpectedResolverAndReflectorFailures() {
+        HookLog.clearDeduplicationForTesting();
+        Logger nmsLogger = Logger.getLogger(NmsConnectionResolver.class.getName());
+        Logger peLogger = Logger.getLogger(PacketEventsReflector.class.getName());
+        List<LogRecord> records = new CopyOnWriteArrayList<>();
+        Handler capture = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        nmsLogger.addHandler(capture);
+        peLogger.addHandler(capture);
+        ByteBuf buf = Unpooled.buffer(4).writeInt(42);
+        try {
+            // 1. net.minecraft.* class with neither channel nor player accessor logs WARNING
+            assertNull(NmsConnectionResolver.extractPlayer(new SimulatedChannelLessEntity()));
+            assertTrue(records.stream().anyMatch(r ->
+                    r.getLevel() == Level.WARNING
+                            && r.getMessage() != null
+                            && r.getMessage().contains(SimulatedChannelLessEntity.class.getName())
+            ));
+
+            // 2. PacketEventsReflector outer restore failure logs WARNING once (deduplicated across calls)
+            FailingRestorePacketSendEvent failingEvent = new FailingRestorePacketSendEvent(buf);
+            SubShadedListener listener = new SubShadedListener();
+            PacketEventsReflector.invokeReadOnlyListener(listener, failingEvent, true);
+            PacketEventsReflector.invokeReadOnlyListener(listener, failingEvent, true);
+            long restoreErrors = records.stream().filter(r ->
+                    r.getLevel() == Level.WARNING
+                            && r.getMessage() != null
+                            && r.getMessage().contains(FailingRestorePacketSendEvent.class.getName())
+                            && r.getThrown() instanceof IllegalStateException
+            ).count();
+            assertEquals(1, restoreErrors, "Outer read-only restore failure must be logged once per key");
+        } finally {
+            nmsLogger.removeHandler(capture);
+            peLogger.removeHandler(capture);
+            buf.release();
+        }
+    }
 }

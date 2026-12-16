@@ -52,10 +52,17 @@ public final class NmsConnectionResolver {
         @Override
         protected ConnectionAccessor computeValue(Class<?> connectionClass) {
             MethodHandles.Lookup lookup = MethodHandles.lookup();
-            return new ConnectionAccessor(
-                    findChannelGetter(lookup, connectionClass),
-                    findPlayerGetter(lookup, connectionClass)
-            );
+            MethodHandle channelGetter = findChannelGetter(lookup, connectionClass);
+            MethodHandle playerGetter = findPlayerGetter(lookup, connectionClass);
+            if (channelGetter == null && playerGetter == null
+                    && connectionClass.getName().startsWith("net.minecraft.")) {
+                HookLog.warn(
+                        NmsConnectionResolver.class,
+                        "Unable to resolve channel or player accessor for NMS connection class "
+                                + connectionClass.getName()
+                );
+            }
+            return new ConnectionAccessor(channelGetter, playerGetter);
         }
     };
 
@@ -75,7 +82,13 @@ public final class NmsConnectionResolver {
         try {
             Channel ch = (Channel) acc.channelGetter().invokeExact(connectionObj);
             return PlayerChannelResolver.getHookedPlayer(ch);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    NmsConnectionResolver.class,
+                    "resolveChannel:" + connectionObj.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to resolve channel from NMS connection " + connectionObj.getClass().getName(),
+                    t
+            );
             return null;
         }
     }
@@ -90,7 +103,13 @@ public final class NmsConnectionResolver {
         }
         try {
             return (Player) getter.invokeExact(connectionObj);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    NmsConnectionResolver.class,
+                    "extractPlayer:" + connectionObj.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to extract Bukkit Player from NMS connection " + connectionObj.getClass().getName(),
+                    t
+            );
             return null;
         }
     }
@@ -120,7 +139,13 @@ public final class NmsConnectionResolver {
                                 NON_NULL_TEST, nestedChannel, NULL_CHANNEL_CONSTANT
                         );
                         return MethodHandles.filterReturnValue(firstHop, guardedChannel);
-                    } catch (ReflectiveOperationException ignored) {
+                    } catch (ReflectiveOperationException e) {
+                        HookLog.warnOnce(
+                                NmsConnectionResolver.class,
+                                "bindNestedChannel:" + connectionClass.getName() + ":" + f.getName(),
+                                "Failed to bind nested NMS channel field " + c.getName() + "." + f.getName(),
+                                e
+                        );
                     }
                 }
             }
@@ -135,7 +160,13 @@ public final class NmsConnectionResolver {
                     try {
                         f.setAccessible(true);
                         return lookup.unreflectGetter(f).asType(MethodType.methodType(Channel.class, Object.class));
-                    } catch (ReflectiveOperationException ignored) {
+                    } catch (ReflectiveOperationException e) {
+                        HookLog.warnOnce(
+                                NmsConnectionResolver.class,
+                                "bindDirectChannel:" + ownerClass.getName() + ":" + f.getName(),
+                                "Failed to bind direct NMS channel field " + c.getName() + "." + f.getName(),
+                                e
+                        );
                     }
                 }
             }
@@ -153,7 +184,13 @@ public final class NmsConnectionResolver {
                 try {
                     m.setAccessible(true);
                     return lookup.unreflect(m).asType(MethodType.methodType(Player.class, Object.class));
-                } catch (ReflectiveOperationException ignored) {
+                } catch (ReflectiveOperationException e) {
+                    HookLog.warnOnce(
+                            NmsConnectionResolver.class,
+                            "bindPlayerMethod:" + connectionClass.getName() + ":" + m.getName(),
+                            "Failed to bind NMS player getter " + connectionClass.getName() + "#" + m.getName(),
+                            e
+                    );
                 }
             }
         }
@@ -167,7 +204,13 @@ public final class NmsConnectionResolver {
                 try {
                     m.setAccessible(true);
                     return chainNonNullToPlayer(lookup.unreflect(m), toPlayer);
-                } catch (ReflectiveOperationException ignored) {
+                } catch (ReflectiveOperationException e) {
+                    HookLog.warnOnce(
+                            NmsConnectionResolver.class,
+                            "bindEntityMethod:" + connectionClass.getName() + ":" + m.getName(),
+                            "Failed to bind NMS entity getter " + connectionClass.getName() + "#" + m.getName(),
+                            e
+                    );
                 }
             }
         }
@@ -182,7 +225,13 @@ public final class NmsConnectionResolver {
                     try {
                         f.setAccessible(true);
                         return chainNonNullToPlayer(lookup.unreflectGetter(f), toPlayer);
-                    } catch (ReflectiveOperationException ignored) {
+                    } catch (ReflectiveOperationException e) {
+                        HookLog.warnOnce(
+                                NmsConnectionResolver.class,
+                                "bindEntityField:" + connectionClass.getName() + ":" + f.getName(),
+                                "Failed to bind NMS entity field " + c.getName() + "." + f.getName(),
+                                e
+                        );
                     }
                 }
             }
@@ -198,7 +247,13 @@ public final class NmsConnectionResolver {
                 try {
                     m.setAccessible(true);
                     return lookup.unreflect(m);
-                } catch (ReflectiveOperationException ignored) {
+                } catch (ReflectiveOperationException e) {
+                    HookLog.warnOnce(
+                            NmsConnectionResolver.class,
+                            "bindBukkitEntity:" + entityType.getName(),
+                            "Failed to bind getBukkitEntity() on " + entityType.getName(),
+                            e
+                    );
                 }
             }
         }

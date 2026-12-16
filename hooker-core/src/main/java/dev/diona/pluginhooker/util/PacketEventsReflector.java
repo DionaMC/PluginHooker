@@ -2,7 +2,6 @@ package dev.diona.pluginhooker.util;
 
 import com.github.retrooper.packetevents.event.ProtocolPacketEvent;
 import com.github.retrooper.packetevents.protocol.player.User;
-import dev.diona.pluginhooker.PluginHookerPlugin;
 import dev.diona.pluginhooker.api.player.HookedPlayer;
 import dev.diona.pluginhooker.service.PlayerRegistryImpl;
 import io.netty.buffer.ByteBuf;
@@ -18,8 +17,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.UUID;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * Lock-free {@link ClassValue} and {@link MethodHandle} reflection helper for standalone and shaded PacketEvents.
@@ -61,8 +58,6 @@ public final class PacketEventsReflector {
         }
     };
 
-    private static final Logger FALLBACK_LOGGER = Logger.getLogger(PacketEventsReflector.class.getName());
-
     private static final ClassValue<MethodHandle> EVENT_MANAGER_LISTENERS_GETTER = new ClassValue<>() {
         @Override
         protected MethodHandle computeValue(Class<?> emClass) {
@@ -77,8 +72,8 @@ public final class PacketEventsReflector {
                     }
                 } catch (NoSuchFieldException ignored) {
                 } catch (ReflectiveOperationException e) {
-                    resolveLogger().log(
-                            Level.WARNING,
+                    HookLog.warn(
+                            PacketEventsReflector.class,
                             "Failed to access PacketEvents EventManager.listeners on " + emClass.getName(),
                             e
                     );
@@ -93,10 +88,20 @@ public final class PacketEventsReflector {
         @Override
         protected ShadedEventAccessors computeValue(Class<?> eventClass) {
             MethodHandles.Lookup lookup = MethodHandles.lookup();
+            MethodHandle getPlayer = findNoArgGetter(lookup, eventClass, "getPlayer");
+            MethodHandle getChannel = findNoArgGetter(lookup, eventClass, "getChannel");
+            MethodHandle getUser = findNoArgGetter(lookup, eventClass, "getUser");
+            if (getPlayer == null && getChannel == null && getUser == null
+                    && resolveCanonicalPacketEventClass(eventClass) != null) {
+                HookLog.warn(
+                        PacketEventsReflector.class,
+                        "Unable to resolve player/channel/user accessors for PacketEvents class " + eventClass.getName()
+                );
+            }
             return new ShadedEventAccessors(
-                    findNoArgGetter(lookup, eventClass, "getPlayer"),
-                    findNoArgGetter(lookup, eventClass, "getChannel"),
-                    findNoArgGetter(lookup, eventClass, "getUser"),
+                    getPlayer,
+                    getChannel,
+                    getUser,
                     findNoArgGetter(lookup, eventClass, "getByteBuf"),
                     findOneArgSetter(lookup, eventClass, "setByteBuf"),
                     findBooleanGetter(lookup, eventClass, "isCancelled"),
@@ -134,7 +139,13 @@ public final class PacketEventsReflector {
         }
         try {
             return unwrap.invokeExact(listener);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "unwrapListener:" + listener.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to unwrap PacketEvents listener " + listener.getClass().getName(),
+                    t
+            );
             return null;
         }
     }
@@ -149,7 +160,13 @@ public final class PacketEventsReflector {
         }
         try {
             return (Object[]) getter.invokeExact(eventManager);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "extractListeners:" + eventManager.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to extract PacketEvents listeners array from " + eventManager.getClass().getName(),
+                    t
+            );
             return null;
         }
     }
@@ -184,7 +201,13 @@ public final class PacketEventsReflector {
             if (accessors.getUser() != null) {
                 return playerRegistry.getPlayer(extractShadedUserUuid(accessors.getUser().invokeExact(event)));
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "resolveEventPlayer:" + event.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to resolve player from shaded PacketEvents event " + event.getClass().getName(),
+                    t
+            );
         }
         return null;
     }
@@ -217,7 +240,13 @@ public final class PacketEventsReflector {
         try {
             Object playerObj = accessors.getPlayer().invokeExact(event);
             return playerObj instanceof Player p ? p : null;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "extractEventBukkitPlayer:" + event.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to extract Bukkit Player from shaded PacketEvents event " + event.getClass().getName(),
+                    t
+            );
             return null;
         }
     }
@@ -233,7 +262,13 @@ public final class PacketEventsReflector {
         try {
             Object uuidObj = uuidGetter.invokeExact(userObj);
             return uuidObj instanceof UUID uuid ? uuid : null;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "extractShadedUserUuid:" + userObj.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to extract UUID from shaded PacketEvents User " + userObj.getClass().getName(),
+                    t
+            );
             return null;
         }
     }
@@ -319,7 +354,13 @@ public final class PacketEventsReflector {
                     trimList((List) acc.getTasksAfterSend().invokeExact(event), prevAfterSendSize);
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "invokeReadOnly:" + event.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to isolate/restore PacketEvents read-only listener state for " + event.getClass().getName(),
+                    t
+            );
         }
     }
 
@@ -337,7 +378,15 @@ public final class PacketEventsReflector {
             Method m = clazz.getMethod(name);
             m.setAccessible(true);
             return lookup.unreflect(m).asType(MethodType.methodType(Object.class, Object.class));
+        } catch (NoSuchMethodException ignored) {
+            return null;
         } catch (ReflectiveOperationException e) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "bindGetter:" + clazz.getName() + ":" + name,
+                    "Failed to bind PacketEvents getter " + clazz.getName() + "#" + name,
+                    e
+            );
             return null;
         }
     }
@@ -347,7 +396,15 @@ public final class PacketEventsReflector {
             Method m = clazz.getMethod(name);
             m.setAccessible(true);
             return lookup.unreflect(m).asType(MethodType.methodType(boolean.class, Object.class));
+        } catch (NoSuchMethodException ignored) {
+            return null;
         } catch (ReflectiveOperationException e) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "bindBoolGetter:" + clazz.getName() + ":" + name,
+                    "Failed to bind PacketEvents boolean getter " + clazz.getName() + "#" + name,
+                    e
+            );
             return null;
         }
     }
@@ -357,7 +414,15 @@ public final class PacketEventsReflector {
             Method m = clazz.getMethod(name, boolean.class);
             m.setAccessible(true);
             return lookup.unreflect(m).asType(MethodType.methodType(void.class, Object.class, boolean.class));
+        } catch (NoSuchMethodException ignored) {
+            return null;
         } catch (ReflectiveOperationException e) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "bindBoolSetter:" + clazz.getName() + ":" + name,
+                    "Failed to bind PacketEvents boolean setter " + clazz.getName() + "#" + name,
+                    e
+            );
             return null;
         }
     }
@@ -368,7 +433,13 @@ public final class PacketEventsReflector {
                 try {
                     m.setAccessible(true);
                     return lookup.unreflect(m).asType(MethodType.methodType(void.class, Object.class, Object.class));
-                } catch (ReflectiveOperationException ignored) {
+                } catch (ReflectiveOperationException e) {
+                    HookLog.warnOnce(
+                            PacketEventsReflector.class,
+                            "bindSetter:" + clazz.getName() + ":" + name,
+                            "Failed to bind PacketEvents setter " + clazz.getName() + "#" + name,
+                            e
+                    );
                 }
             }
         }
@@ -383,7 +454,14 @@ public final class PacketEventsReflector {
                 m.setAccessible(true);
                 return lookup.unreflect(m).asType(MethodType.methodType(List.class, Object.class));
             }
-        } catch (ReflectiveOperationException ignored) {
+        } catch (NoSuchMethodException ignored) {
+        } catch (ReflectiveOperationException e) {
+            HookLog.warnOnce(
+                    PacketEventsReflector.class,
+                    "bindListGetter:" + clazz.getName() + ":" + name,
+                    "Failed to bind PacketEvents list getter " + clazz.getName() + "#" + name,
+                    e
+            );
         }
         return null;
     }
@@ -407,8 +485,8 @@ public final class PacketEventsReflector {
                         return lookup.unreflect(invoker)
                                 .asType(MethodType.methodType(void.class, Object.class, Object.class));
                     } catch (ReflectiveOperationException e) {
-                        resolveLogger().log(
-                                Level.WARNING,
+                        HookLog.warn(
+                                PacketEventsReflector.class,
                                 "Failed to bind read-only PacketEvents listener invoker for " + eventClass.getName(),
                                 e
                         );
@@ -417,7 +495,8 @@ public final class PacketEventsReflector {
             }
         }
         if (canonicalEventClass != null) {
-            resolveLogger().warning(
+            HookLog.warn(
+                    PacketEventsReflector.class,
                     "Unable to resolve read-only PacketEvents listener invoker for " + eventClass.getName()
             );
         }
@@ -448,16 +527,5 @@ public final class PacketEventsReflector {
             }
         }
         return null;
-    }
-
-    private static Logger resolveLogger() {
-        PluginHookerPlugin plugin = PluginHookerPlugin.getInstance();
-        if (plugin != null) {
-            Logger pluginLogger = plugin.getLogger();
-            if (pluginLogger != null) {
-                return pluginLogger;
-            }
-        }
-        return FALLBACK_LOGGER;
     }
 }

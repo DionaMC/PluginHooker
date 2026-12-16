@@ -51,7 +51,13 @@ public final class PluginClassLoaders {
                         } else if (fallbackPlugin == null) {
                             fallbackPlugin = mh;
                         }
-                    } catch (ReflectiveOperationException ignored) {
+                    } catch (ReflectiveOperationException e) {
+                        HookLog.warnOnce(
+                                PluginClassLoaders.class,
+                                "bindPluginField:" + loaderClass.getName() + ":" + f.getName(),
+                                "Failed to bind plugin field " + c.getName() + "." + f.getName(),
+                                e
+                        );
                     }
                 }
             }
@@ -84,7 +90,13 @@ public final class PluginClassLoaders {
         }
         try {
             return (ClassLoader) getter.invokeExact((Object) pluginClassLoader);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PluginClassLoaders.class,
+                    "extractLibraryLoader:" + pluginClassLoader.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to extract libraryLoader from " + pluginClassLoader.getClass().getName(),
+                    t
+            );
             return null;
         }
     }
@@ -97,13 +109,25 @@ public final class PluginClassLoaders {
                 if (p != null) {
                     return p;
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                HookLog.warnOnce(
+                        PluginClassLoaders.class,
+                        "primaryPlugin:" + loader.getClass().getName() + ":" + t.getClass().getName(),
+                        "Failed to invoke primary plugin getter on " + loader.getClass().getName(),
+                        t
+                );
             }
         }
         if (accessors.fallbackPluginGetter() != null) {
             try {
                 return (Plugin) accessors.fallbackPluginGetter().invokeExact((Object) loader);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                HookLog.warnOnce(
+                        PluginClassLoaders.class,
+                        "fallbackPlugin:" + loader.getClass().getName() + ":" + t.getClass().getName(),
+                        "Failed to invoke fallback plugin getter on " + loader.getClass().getName(),
+                        t
+                );
             }
         }
         return null;
@@ -123,7 +147,13 @@ public final class PluginClassLoaders {
                 }
                 return;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PluginClassLoaders.class,
+                    "scanActivePlugins:" + t.getClass().getName(),
+                    "Failed to enumerate plugins via PluginManager#getPlugins()",
+                    t
+            );
         }
 
         // Fallback during early plugin construction before getPlugins() array is ready
@@ -141,7 +171,13 @@ public final class PluginClassLoaders {
                     }
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PluginClassLoaders.class,
+                    "scanActivePluginsFallback:" + t.getClass().getName(),
+                    "Failed to inspect PluginManager fields during early plugin scan",
+                    t
+            );
         }
     }
 
@@ -154,7 +190,13 @@ public final class PluginClassLoaders {
                     return lookup.unreflectGetter(f).asType(MethodType.methodType(ClassLoader.class, Object.class));
                 }
             } catch (NoSuchFieldException ignored) {
-            } catch (IllegalAccessException ignored) {
+            } catch (IllegalAccessException e) {
+                HookLog.warnOnce(
+                        PluginClassLoaders.class,
+                        "bindLibraryLoader:" + loaderClass.getName(),
+                        "Failed to bind libraryLoader field on " + c.getName(),
+                        e
+                );
                 return null;
             }
         }
@@ -168,7 +210,14 @@ public final class PluginClassLoaders {
                 m.setAccessible(true);
                 return lookup.unreflect(m).asType(MethodType.methodType(Plugin.class, Object.class));
             }
-        } catch (ReflectiveOperationException ignored) {
+        } catch (NoSuchMethodException ignored) {
+        } catch (ReflectiveOperationException e) {
+            HookLog.warnOnce(
+                    PluginClassLoaders.class,
+                    "bindGetPlugin:" + loaderClass.getName(),
+                    "Failed to bind getPlugin() method on " + loaderClass.getName(),
+                    e
+            );
         }
         return null;
     }

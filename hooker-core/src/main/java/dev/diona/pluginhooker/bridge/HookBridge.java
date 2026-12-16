@@ -4,6 +4,8 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.MutableCallSite;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Pure-JDK static bridge injected into the Bootstrap ClassLoader.
@@ -48,6 +50,9 @@ public final class HookBridge {
     private static final MethodHandle FILTER_INVOKER;
     private static final MethodHandle NOTIFY_INVOKER;
     private static final MethodHandle NETTY_INVOKER;
+
+    private static final int MAX_LOGGED_BRIDGE_ERRORS = 128;
+    private static final Set<String> LOGGED_BRIDGE_ERRORS = ConcurrentHashMap.newKeySet();
 
     private static volatile MethodHandle FALLBACK_NETTY_READ;
     private static volatile MethodHandle FALLBACK_NETTY_WRITE;
@@ -103,6 +108,7 @@ public final class HookBridge {
 
     public static synchronized void unbindDispatchers() {
         HAS_HOOKED_PLUGINS = false;
+        LOGGED_BRIDGE_ERRORS.clear();
         bindDispatchers(null, null, null, null);
     }
 
@@ -114,6 +120,7 @@ public final class HookBridge {
         try {
             return (boolean) GUARD_INVOKER.invokeExact(hookId, arg0, arg1, arg2);
         } catch (Throwable t) {
+            reportBridgeError("checkGuard", hookId, t);
             return false;
         }
     }
@@ -122,6 +129,7 @@ public final class HookBridge {
         try {
             return FILTER_INVOKER.invokeExact(returnValue, hookId, receiver);
         } catch (Throwable t) {
+            reportBridgeError("filterReturn", hookId, t);
             return returnValue;
         }
     }
@@ -129,7 +137,23 @@ public final class HookBridge {
     public static void onNotify(int hookId, Object arg0, Object arg1) {
         try {
             NOTIFY_INVOKER.invokeExact(hookId, arg0, arg1);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            reportBridgeError("onNotify", hookId, t);
+        }
+    }
+
+    // Pure java.base logging (System.Logger) so the Bootstrap ClassLoader copy never depends on java.logging directly
+    private static void reportBridgeError(String site, int hookId, Throwable t) {
+        if (LOGGED_BRIDGE_ERRORS.size() >= MAX_LOGGED_BRIDGE_ERRORS) {
+            return;
+        }
+        String key = site + ':' + hookId + ':' + t.getClass().getName();
+        if (LOGGED_BRIDGE_ERRORS.add(key)) {
+            System.getLogger("PluginHooker").log(
+                    System.Logger.Level.ERROR,
+                    "[PluginHooker] Uncaught error in HookBridge." + site + " (hookId=" + hookId + ")",
+                    t
+            );
         }
     }
 

@@ -73,7 +73,14 @@ public final class ProtocolLibReadOnly {
                 return new PacketContainer(original.getType(), handle);
             }
             return original.shallowClone();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            String typeName = original.getType() != null ? original.getType().name() : "unknown";
+            HookLog.warnOnce(
+                    ProtocolLibReadOnly.class,
+                    "shallowClone:" + typeName + ":" + t.getClass().getName(),
+                    "Failed to create isolated copy of ProtocolLib packet " + typeName + " during join grace read-only execution",
+                    t
+            );
             return null;
         }
     }

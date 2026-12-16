@@ -1,6 +1,7 @@
 package dev.diona.pluginhooker.agent;
 
 import dev.diona.pluginhooker.bridge.HookBridge;
+import dev.diona.pluginhooker.util.HookLog;
 
 import java.io.InputStream;
 import java.lang.instrument.Instrumentation;
@@ -101,7 +102,13 @@ public final class BridgeInjector {
                 if (bootstrapBridge != HookBridge.class) {
                     bootstrapBridge.getField("HAS_HOOKED_PLUGINS").setBoolean(null, hasHookedPlugins);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                HookLog.severeOnce(
+                        BridgeInjector.class,
+                        "setHasHookedPlugins:" + t.getClass().getName(),
+                        "Failed to sync HookBridge.HAS_HOOKED_PLUGINS on bootstrap bridge",
+                        t
+                );
             }
         }
     }
@@ -113,7 +120,13 @@ public final class BridgeInjector {
             if (bootstrapBridge != HookBridge.class) {
                 bootstrapBridge.getMethod("unbindDispatchers").invoke(null);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    BridgeInjector.class,
+                    "unbind:" + t.getClass().getName(),
+                    "Failed to unbind bootstrap HookBridge dispatchers",
+                    t
+            );
         }
     }
 }

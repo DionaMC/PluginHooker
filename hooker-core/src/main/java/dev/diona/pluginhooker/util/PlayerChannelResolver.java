@@ -1,6 +1,5 @@
 package dev.diona.pluginhooker.util;
 
-import dev.diona.pluginhooker.PluginHookerPlugin;
 import dev.diona.pluginhooker.api.player.HookedPlayer;
 import io.netty.channel.Channel;
 import io.netty.util.AttributeKey;
@@ -19,8 +18,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * Version-independent resolver for extracting a player's Netty {@link Channel} across Spigot 1.8.8 ~ 26.3.
@@ -64,22 +61,21 @@ public final class PlayerChannelResolver {
                             .asType(MethodType.methodType(Channel.class, Object.class));
                 } catch (NoSuchFieldException ignored) {
                 } catch (ReflectiveOperationException e) {
-                    resolveLogger().log(
-                            Level.WARNING,
+                    HookLog.warn(
+                            PlayerChannelResolver.class,
                             "Failed to build NettyChannelProxy unwrapper for " + channelClass.getName(),
                             e
                     );
                     return null;
                 }
             }
-            resolveLogger().warning(
+            HookLog.warn(
+                    PlayerChannelResolver.class,
                     "Unable to locate Channel delegate field on " + channelClass.getName()
             );
             return null;
         }
     };
-
-    private static final Logger FALLBACK_LOGGER = Logger.getLogger(PlayerChannelResolver.class.getName());
 
     private static final MethodHandle NULL_CHANNEL_EXTRACTOR = MethodHandles.dropArguments(
             MethodHandles.constant(Channel.class, null),
@@ -93,8 +89,8 @@ public final class PlayerChannelResolver {
             try {
                 return buildCompositeExtractor(playerClass);
             } catch (Exception e) {
-                resolveLogger().log(
-                        Level.SEVERE,
+                HookLog.severe(
+                        PlayerChannelResolver.class,
                         "Failed to build Netty channel extractor for " + playerClass.getName()
                                 + "; Netty sandbox channel binding will be disabled for this player class",
                         e
@@ -105,17 +101,6 @@ public final class PlayerChannelResolver {
     };
 
     private PlayerChannelResolver() {
-    }
-
-    private static Logger resolveLogger() {
-        PluginHookerPlugin plugin = PluginHookerPlugin.getInstance();
-        if (plugin != null) {
-            Logger pluginLogger = plugin.getLogger();
-            if (pluginLogger != null) {
-                return pluginLogger;
-            }
-        }
-        return FALLBACK_LOGGER;
     }
 
     /**
@@ -180,6 +165,12 @@ public final class PlayerChannelResolver {
         try {
             return (Channel) CHANNEL_EXTRACTOR_CACHE.get(player.getClass()).invokeExact(player);
         } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PlayerChannelResolver.class,
+                    "getChannel:" + player.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to invoke Netty channel extractor for " + player.getClass().getName(),
+                    t
+            );
             return null;
         }
     }
@@ -199,7 +190,13 @@ public final class PlayerChannelResolver {
         try {
             Channel unwrapped = (Channel) getter.invokeExact((Object) channel);
             return unwrapped != null ? unwrapped : channel;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            HookLog.warnOnce(
+                    PlayerChannelResolver.class,
+                    "unwrapProxy:" + channel.getClass().getName() + ":" + t.getClass().getName(),
+                    "Failed to unwrap NettyChannelProxy " + channel.getClass().getName(),
+                    t
+            );
             return channel;
         }
     }

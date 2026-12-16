@@ -33,7 +33,14 @@ public final class KickReasonSerializer {
                             .bindTo(legacySectionInstance)
                             .asType(MethodType.methodType(String.class, Object.class));
                 }
-            } catch (Throwable ignored) {
+            } catch (ClassNotFoundException | NoClassDefFoundError | NoSuchMethodException ignored) {
+            } catch (Throwable t) {
+                HookLog.warnOnce(
+                        KickReasonSerializer.class,
+                        "adventure:" + reasonClass.getName() + ":" + t.getClass().getName(),
+                        "Failed to bind Adventure Component serializer for " + reasonClass.getName(),
+                        t
+                );
             }
 
             // 2. Mojang 1.21+ DisconnectionDetails -> details.reason().getString()
@@ -47,7 +54,13 @@ public final class KickReasonSerializer {
                             .asType(MethodType.methodType(String.class, reasonReturnType));
                     return MethodHandles.filterReturnValue(reasonMh, strMh)
                             .asType(MethodType.methodType(String.class, Object.class));
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    HookLog.warnOnce(
+                            KickReasonSerializer.class,
+                            "disconnectionDetails:" + reasonClass.getName() + ":" + t.getClass().getName(),
+                            "Failed to bind DisconnectionDetails reason serializer for " + reasonClass.getName(),
+                            t
+                    );
                 }
             }
 
@@ -58,7 +71,14 @@ public final class KickReasonSerializer {
                     if (m.getReturnType() == String.class) {
                         return lookup.unreflect(m).asType(MethodType.methodType(String.class, Object.class));
                     }
-                } catch (Throwable ignored) {
+                } catch (NoSuchMethodException ignored) {
+                } catch (Throwable t) {
+                    HookLog.warnOnce(
+                            KickReasonSerializer.class,
+                            "componentMethod:" + reasonClass.getName() + ":" + methodName,
+                            "Failed to bind kick reason method " + reasonClass.getName() + "#" + methodName,
+                            t
+                    );
                 }
             }
             return null;
@@ -79,7 +99,13 @@ public final class KickReasonSerializer {
         if (extractor != null) {
             try {
                 return (String) extractor.invokeExact(reasonObj);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                HookLog.warnOnce(
+                        KickReasonSerializer.class,
+                        "invoke:" + reasonObj.getClass().getName() + ":" + t.getClass().getName(),
+                        "Failed to serialize kick reason of type " + reasonObj.getClass().getName(),
+                        t
+                );
             }
         }
         return reasonObj.toString();
