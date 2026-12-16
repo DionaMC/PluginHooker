@@ -40,9 +40,11 @@ public final class KickReasonSerializer {
             if (reasonClass.getSimpleName().equals("DisconnectionDetails")) {
                 try {
                     Method reasonMethod = reasonClass.getMethod("reason");
-                    Method getStringMethod = reasonMethod.getReturnType().getMethod("getString");
+                    Class<?> reasonReturnType = reasonMethod.getReturnType();
+                    Method getStringMethod = reasonReturnType.getMethod("getString");
                     MethodHandle reasonMh = lookup.unreflect(reasonMethod);
-                    MethodHandle strMh = lookup.unreflect(getStringMethod);
+                    MethodHandle strMh = lookup.unreflect(getStringMethod)
+                            .asType(MethodType.methodType(String.class, reasonReturnType));
                     return MethodHandles.filterReturnValue(reasonMh, strMh)
                             .asType(MethodType.methodType(String.class, Object.class));
                 } catch (Throwable ignored) {

@@ -230,7 +230,7 @@ class NettyAndNmsSandboxTest {
             assertEquals(1, loginConn.sentPackets);
 
             // 2. PLAY Connection resolved via channel fast-path, NettyChannelProxy unwrap, AND entity fallback
-            Channel channelProxy = createSimulatedNettyChannelProxy(ch);
+            Channel channelProxy = SandboxTestFixtures.createSimulatedNettyChannelProxy(ch);
             net.minecraft.network.Connection channelBoundConn = new net.minecraft.network.Connection(ch, null);
             net.minecraft.network.Connection proxyBoundConn = new net.minecraft.network.Connection(channelProxy, null);
             net.minecraft.network.Connection entityBoundConn = new net.minecraft.network.Connection(null, bukkitPlayer);
@@ -345,32 +345,5 @@ class NettyAndNmsSandboxTest {
                 pluginRegistry.handlePluginDisable(sharedPe);
             }
         }
-    }
-
-    private static Channel createSimulatedNettyChannelProxy(Channel delegate) throws Exception {
-        java.lang.constant.ClassDesc proxyDesc =
-                java.lang.constant.ClassDesc.of("dev.diona.pluginhooker.NettyChannelProxy");
-        java.lang.constant.ClassDesc channelDesc =
-                java.lang.constant.ClassDesc.of("io.netty.channel.Channel");
-        byte[] bytes = java.lang.classfile.ClassFile.of().build(proxyDesc, clb -> {
-            clb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
-            clb.withInterfaceSymbols(channelDesc);
-            clb.withField("delegate", channelDesc, java.lang.classfile.ClassFile.ACC_PRIVATE | java.lang.classfile.ClassFile.ACC_FINAL);
-            clb.withMethodBody(
-                    java.lang.constant.ConstantDescs.INIT_NAME,
-                    java.lang.constant.MethodTypeDesc.of(java.lang.constant.ConstantDescs.CD_void, channelDesc),
-                    java.lang.classfile.ClassFile.ACC_PUBLIC,
-                    cb -> {
-                        cb.aload(0);
-                        cb.invokespecial(java.lang.constant.ConstantDescs.CD_Object, java.lang.constant.ConstantDescs.INIT_NAME, java.lang.constant.ConstantDescs.MTD_void);
-                        cb.aload(0);
-                        cb.aload(1);
-                        cb.putfield(proxyDesc, "delegate", channelDesc);
-                        cb.return_();
-                    }
-            );
-        });
-        Class<?> proxyClass = java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
-        return (Channel) proxyClass.getConstructor(Channel.class).newInstance(delegate);
     }
 }
