@@ -40,6 +40,7 @@ public final class BukkitApiPatch extends ClassPatch {
 
     private static final Set<String> PLAYER_HUD_MESSAGE_METHODS = Set.of(
             "sendMessage",
+            "sendRawMessage",
             "sendActionBar",
             "sendTitle",
             "showTitle",

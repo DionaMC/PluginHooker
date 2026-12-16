@@ -28,6 +28,10 @@ public final class MockNettyPluginActor extends ChannelDuplexHandler {
         ctx.close(promise);
     }
 
+    public static ChannelFuture writeOneArg(Channel ch, ByteBuf buf) {
+        return ch.write(buf);
+    }
+
     public static ChannelFuture writeTwoArgVoidPromise(Channel ch, ByteBuf buf) {
         return ch.write(buf, ch.voidPromise());
     }

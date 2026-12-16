@@ -31,8 +31,11 @@ import org.bukkit.plugin.Plugin;
 import com.google.common.collect.MapMaker;
 import java.lang.classfile.ClassModel;
 import java.lang.classfile.ClassTransform;
+import java.lang.classfile.CodeElement;
 import java.lang.classfile.CodeModel;
 import java.lang.classfile.CodeTransform;
+import java.lang.classfile.Opcode;
+import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.constant.MethodTypeDesc;
 import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
@@ -225,10 +228,14 @@ public final class NettyPipelinePatch extends ClassPatch {
                 String desc = methodOpt.map(m -> m.methodType().stringValue()).orElse("");
                 if (name.equals("write")
                         && desc.equals("(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;")) {
-                    // 1-arg write(Object) always delegates to 2-arg write(Object, ChannelPromise), so TailContext
-                    // is checked once at the 2-arg overload while non-tail contexts are checked once here
+                    // Netty 4.0/4.1 delegates 1-arg write(Object) to 2-arg write(Object, ChannelPromise), so
+                    // TailContext is guarded once at the 2-arg overload. Netty 4.2+ invokes write(Object, boolean,
+                    // ChannelPromise) directly, so both tail and non-tail contexts must be guarded here.
+                    int hookId = delegatesToTwoArgMethod(codeModel, "write")
+                            ? HookIds.GUARD_NETTY_OUTBOUND_WRITE_NON_TAIL
+                            : HookIds.GUARD_NETTY_OUTBOUND_WRITE;
                     CodeTransform outboundGuard = CodeTransforms.guardNettyChannelFutureEntry(
-                            HookIds.GUARD_NETTY_OUTBOUND_WRITE_NON_TAIL,
+                            hookId,
                             ArgSpec.thisRef(),
                             ArgSpec.param(0),
                             ArgSpec.nullConst(),
@@ -246,8 +253,18 @@ public final class NettyPipelinePatch extends ClassPatch {
                     );
                     mb.transformCode(codeModel, outboundGuard.andThen(handlerCallsTransform));
                 } else if (name.equals("writeAndFlush")
+                        && desc.equals("(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;")
+                        && !delegatesToTwoArgMethod(codeModel, "writeAndFlush")) {
+                    CodeTransform outboundGuard = CodeTransforms.guardNettyChannelFutureEntry(
+                            HookIds.GUARD_NETTY_OUTBOUND_WRITE,
+                            ArgSpec.thisRef(),
+                            ArgSpec.param(0),
+                            ArgSpec.nullConst(),
+                            -1
+                    );
+                    mb.transformCode(codeModel, outboundGuard.andThen(handlerCallsTransform));
+                } else if (name.equals("writeAndFlush")
                         && desc.equals("(Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)Lio/netty/channel/ChannelFuture;")) {
-                    // Note: 1-arg writeAndFlush(Object) always delegates to 2-arg writeAndFlush(Object, ChannelPromise)
                     CodeTransform outboundGuard = CodeTransforms.guardNettyChannelFutureEntry(
                             HookIds.GUARD_NETTY_OUTBOUND_WRITE,
                             ArgSpec.thisRef(),
@@ -274,6 +291,18 @@ public final class NettyPipelinePatch extends ClassPatch {
                 mb.with(element);
             }
         });
+    }
+
+    private static boolean delegatesToTwoArgMethod(CodeModel code, String methodName) {
+        for (CodeElement element : code) {
+            if (element instanceof InvokeInstruction inv
+                    && (inv.opcode() == Opcode.INVOKEVIRTUAL || inv.opcode() == Opcode.INVOKEINTERFACE)
+                    && inv.name().equalsString(methodName)
+                    && inv.type().equalsString("(Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)Lio/netty/channel/ChannelFuture;")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void setInternalNmsWrite(boolean active) {

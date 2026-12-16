@@ -2,6 +2,7 @@ package dev.diona.pluginhooker.util;
 
 import com.github.retrooper.packetevents.event.ProtocolPacketEvent;
 import com.github.retrooper.packetevents.protocol.player.User;
+import dev.diona.pluginhooker.PluginHookerPlugin;
 import dev.diona.pluginhooker.api.player.HookedPlayer;
 import dev.diona.pluginhooker.service.PlayerRegistryImpl;
 import io.netty.buffer.ByteBuf;
@@ -17,6 +18,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.UUID;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Lock-free {@link ClassValue} and {@link MethodHandle} reflection helper for standalone and shaded PacketEvents.
@@ -58,18 +61,29 @@ public final class PacketEventsReflector {
         }
     };
 
+    private static final Logger FALLBACK_LOGGER = Logger.getLogger(PacketEventsReflector.class.getName());
+
     private static final ClassValue<MethodHandle> EVENT_MANAGER_LISTENERS_GETTER = new ClassValue<>() {
         @Override
         protected MethodHandle computeValue(Class<?> emClass) {
-            try {
-                Field f = emClass.getDeclaredField("listeners");
-                if (Object[].class.isAssignableFrom(f.getType())) {
-                    f.setAccessible(true);
-                    return MethodHandles.lookup()
-                            .unreflectGetter(f)
-                            .asType(MethodType.methodType(Object[].class, Object.class));
+            for (Class<?> c = emClass; c != null && c != Object.class; c = c.getSuperclass()) {
+                try {
+                    Field f = c.getDeclaredField("listeners");
+                    if (Object[].class.isAssignableFrom(f.getType())) {
+                        f.setAccessible(true);
+                        return MethodHandles.lookup()
+                                .unreflectGetter(f)
+                                .asType(MethodType.methodType(Object[].class, Object.class));
+                    }
+                } catch (NoSuchFieldException ignored) {
+                } catch (ReflectiveOperationException e) {
+                    resolveLogger().log(
+                            Level.WARNING,
+                            "Failed to access PacketEvents EventManager.listeners on " + emClass.getName(),
+                            e
+                    );
+                    return null;
                 }
-            } catch (ReflectiveOperationException ignored) {
             }
             return null;
         }
@@ -375,21 +389,75 @@ public final class PacketEventsReflector {
     }
 
     private static MethodHandle findListenerInvoker(MethodHandles.Lookup lookup, Class<?> eventClass) {
+        Class<?> canonicalEventClass = resolveCanonicalPacketEventClass(eventClass);
         for (Method callMethod : eventClass.getMethods()) {
             if (callMethod.getName().equals("call") && callMethod.getParameterCount() == 1) {
-                Class<?> baseEventClass = callMethod.getDeclaringClass();
+                Class<?> baseEventClass = canonicalEventClass != null ? canonicalEventClass : callMethod.getDeclaringClass();
                 String methodName = baseEventClass.getSimpleName().equals("PacketSendEvent")
                         ? "onPacketSend"
                         : "onPacketReceive";
                 Class<?> listenerClass = callMethod.getParameterTypes()[0];
-                try {
-                    Method m = listenerClass.getDeclaredMethod(methodName, baseEventClass);
-                    m.setAccessible(true);
-                    return lookup.unreflect(m).asType(MethodType.methodType(void.class, Object.class, Object.class));
-                } catch (ReflectiveOperationException ignored) {
+                Method invoker = findDeclaredMethodInHierarchy(listenerClass, methodName, baseEventClass);
+                if (invoker == null && baseEventClass != callMethod.getDeclaringClass()) {
+                    invoker = findDeclaredMethodInHierarchy(listenerClass, methodName, callMethod.getDeclaringClass());
+                }
+                if (invoker != null) {
+                    try {
+                        invoker.setAccessible(true);
+                        return lookup.unreflect(invoker)
+                                .asType(MethodType.methodType(void.class, Object.class, Object.class));
+                    } catch (ReflectiveOperationException e) {
+                        resolveLogger().log(
+                                Level.WARNING,
+                                "Failed to bind read-only PacketEvents listener invoker for " + eventClass.getName(),
+                                e
+                        );
+                    }
+                }
+            }
+        }
+        if (canonicalEventClass != null) {
+            resolveLogger().warning(
+                    "Unable to resolve read-only PacketEvents listener invoker for " + eventClass.getName()
+            );
+        }
+        return null;
+    }
+
+    private static Class<?> resolveCanonicalPacketEventClass(Class<?> eventClass) {
+        for (Class<?> c = eventClass; c != null && c != Object.class; c = c.getSuperclass()) {
+            String simpleName = c.getSimpleName();
+            if (simpleName.equals("PacketSendEvent") || simpleName.equals("PacketReceiveEvent")) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    private static Method findDeclaredMethodInHierarchy(Class<?> startClass, String name, Class<?> paramType) {
+        for (Class<?> c = startClass; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                return c.getDeclaredMethod(name, paramType);
+            } catch (NoSuchMethodException ignored) {
+            }
+            for (Class<?> iface : c.getInterfaces()) {
+                Method fromInterface = findDeclaredMethodInHierarchy(iface, name, paramType);
+                if (fromInterface != null) {
+                    return fromInterface;
                 }
             }
         }
         return null;
+    }
+
+    private static Logger resolveLogger() {
+        PluginHookerPlugin plugin = PluginHookerPlugin.getInstance();
+        if (plugin != null) {
+            Logger pluginLogger = plugin.getLogger();
+            if (pluginLogger != null) {
+                return pluginLogger;
+            }
+        }
+        return FALLBACK_LOGGER;
     }
 }

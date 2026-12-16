@@ -52,15 +52,30 @@ public final class PlayerChannelResolver {
             if (!channelClass.getSimpleName().equals("NettyChannelProxy")) {
                 return null;
             }
-            try {
-                Field delegateField = channelClass.getDeclaredField("delegate");
-                delegateField.setAccessible(true);
-                return MethodHandles.lookup()
-                        .unreflectGetter(delegateField)
-                        .asType(MethodType.methodType(Channel.class, Object.class));
-            } catch (ReflectiveOperationException e) {
-                return null;
+            for (Class<?> c = channelClass; c != null && c != Object.class; c = c.getSuperclass()) {
+                try {
+                    Field delegateField = c.getDeclaredField("delegate");
+                    if (!Channel.class.isAssignableFrom(delegateField.getType())) {
+                        continue;
+                    }
+                    delegateField.setAccessible(true);
+                    return MethodHandles.lookup()
+                            .unreflectGetter(delegateField)
+                            .asType(MethodType.methodType(Channel.class, Object.class));
+                } catch (NoSuchFieldException ignored) {
+                } catch (ReflectiveOperationException e) {
+                    resolveLogger().log(
+                            Level.WARNING,
+                            "Failed to build NettyChannelProxy unwrapper for " + channelClass.getName(),
+                            e
+                    );
+                    return null;
+                }
             }
+            resolveLogger().warning(
+                    "Unable to locate Channel delegate field on " + channelClass.getName()
+            );
+            return null;
         }
     };
 

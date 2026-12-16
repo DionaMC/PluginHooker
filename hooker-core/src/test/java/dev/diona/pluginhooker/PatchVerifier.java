@@ -3,12 +3,17 @@ package dev.diona.pluginhooker;
 import dev.diona.pluginhooker.agent.PatchManager;
 import dev.diona.pluginhooker.config.HookConfig;
 import dev.diona.pluginhooker.patch.ClassPatch;
+import dev.diona.pluginhooker.patch.HookIds;
 import dev.diona.pluginhooker.service.PlayerRegistryImpl;
 import dev.diona.pluginhooker.service.PluginRegistryImpl;
 
 import java.io.InputStream;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassHierarchyResolver;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.constant.ConstantDescs;
 import java.net.URI;
 import java.net.URL;
@@ -202,8 +207,61 @@ public final class PatchVerifier {
             if (!errors.isEmpty()) {
                 throw new AssertionError("[" + envName + "] Bytecode verification failed for " + internalName + ": " + errors);
             }
+            verifyExpectedHookIds(envName, internalName, currentBytes);
             logger.info("[" + envName + "] Verified bytecode: " + internalName
                     + " (" + originalBytes.length + " -> " + currentBytes.length + " bytes)");
         }
+    }
+
+    private static void verifyExpectedHookIds(String envName, String internalName, byte[] transformedBytes) {
+        if (internalName.equals("io/netty/channel/AbstractChannelHandlerContext")) {
+            ClassModel model = ClassFile.of().parse(transformedBytes);
+            int expectedWriteOneArgHook = envName.startsWith("Paper ")
+                    ? HookIds.GUARD_NETTY_OUTBOUND_WRITE
+                    : HookIds.GUARD_NETTY_OUTBOUND_WRITE_NON_TAIL;
+            boolean foundWriteOneArg = false;
+            for (MethodModel method : model.methods()) {
+                if (method.methodName().equalsString("write")
+                        && method.methodType().equalsString("(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;")) {
+                    foundWriteOneArg = true;
+                    if (!containsIntConstant(method, expectedWriteOneArgHook)) {
+                        throw new AssertionError("[" + envName + "] AbstractChannelHandlerContext.write(Object) missing expected hookId "
+                                + expectedWriteOneArgHook);
+                    }
+                }
+            }
+            if (!foundWriteOneArg) {
+                throw new AssertionError("[" + envName + "] Missing write(Object) on AbstractChannelHandlerContext");
+            }
+        } else if (internalName.endsWith("/entity/CraftPlayer")) {
+            ClassModel model = ClassFile.of().parse(transformedBytes);
+            int matchedSendRaw = 0;
+            for (MethodModel method : model.methods()) {
+                if (method.methodName().equalsString("sendRawMessage")) {
+                    matchedSendRaw++;
+                    if (!containsIntConstant(method, HookIds.GUARD_PLAYER_SEND_MESSAGE)) {
+                        throw new AssertionError("[" + envName + "] CraftPlayer.sendRawMessage missing GUARD_PLAYER_SEND_MESSAGE");
+                    }
+                }
+            }
+            if (matchedSendRaw == 0) {
+                throw new AssertionError("[" + envName + "] No sendRawMessage method found on CraftPlayer");
+            }
+        }
+    }
+
+    private static boolean containsIntConstant(MethodModel method, int expected) {
+        var codeOpt = method.code();
+        if (codeOpt.isEmpty()) {
+            return false;
+        }
+        for (CodeElement element : codeOpt.get()) {
+            if (element instanceof ConstantInstruction ci
+                    && ci.constantValue() instanceof Integer value
+                    && value == expected) {
+                return true;
+            }
+        }
+        return false;
     }
 }

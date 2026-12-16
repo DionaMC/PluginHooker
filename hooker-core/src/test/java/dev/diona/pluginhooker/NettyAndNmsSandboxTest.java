@@ -91,7 +91,13 @@ class NettyAndNmsSandboxTest {
                 headReceivedWrite.set(null);
                 ch.readOutbound();
 
-                // 2. 2-arg write(buf, voidPromise) & writeAndFlush(buf, promise) from disabled plugin are blocked
+                // 2. 1-arg write(buf), 2-arg write(buf, voidPromise) & writeAndFlush(buf, promise) from disabled plugin are blocked
+                ByteBuf raw0 = Unpooled.buffer(4).writeInt(21);
+                actorClass.getMethod("writeOneArg", Channel.class, ByteBuf.class).invoke(null, ch, raw0);
+                ch.runPendingTasks();
+                assertNull(headReceivedWrite.get());
+                assertEquals(0, raw0.refCnt());
+
                 ByteBuf raw1 = Unpooled.buffer(4).writeInt(42);
                 actorClass.getMethod("writeTwoArgVoidPromise", Channel.class, ByteBuf.class).invoke(null, ch, raw1);
                 ch.runPendingTasks();
