@@ -119,7 +119,7 @@ public final class NettyPipelinePatch extends ClassPatch {
                     || name.startsWith("com.mojang.")
                     || name.startsWith("com.comphenix.protocol.")
                     || name.startsWith("io.netty.channel.DefaultChannelPipeline$")
-                    || name.contains(".packetevents.")
+                    || PluginCallerResolver.hasPacketEventsPackage(name)
                     || simpleName.startsWith("PacketEvents")
                     || simpleName.equals("InboundPacketInterceptor");
         }

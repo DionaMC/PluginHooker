@@ -43,12 +43,12 @@ import java.util.logging.Logger;
 @RequiredArgsConstructor
 public final class PacketEventsPatch extends ClassPatch {
 
-    private static final String EVENT_MANAGER_SUFFIX = "packetevents/event/EventManager";
-    private static final String PACKET_RECEIVE_SUFFIX = "packetevents/event/PacketReceiveEvent";
-    private static final String PACKET_SEND_SUFFIX = "packetevents/event/PacketSendEvent";
-    private static final String PROTOCOL_MANAGER_IMPL_SUFFIX = "packetevents/manager/protocol/ProtocolManagerImpl";
+    private static final String EVENT_MANAGER_SUFFIX = "/event/EventManager";
+    private static final String PACKET_RECEIVE_SUFFIX = "/event/PacketReceiveEvent";
+    private static final String PACKET_SEND_SUFFIX = "/event/PacketSendEvent";
+    private static final String PROTOCOL_MANAGER_IMPL_SUFFIX = "/manager/protocol/ProtocolManagerImpl";
     private static final String PROTOCOL_MANAGER_ABSTRACT_SUFFIX =
-            "packetevents/impl/netty/manager/protocol/ProtocolManagerAbstract";
+            "/netty/manager/protocol/ProtocolManagerAbstract";
 
     private static final Set<String> PROTOCOL_SEND_METHODS = Set.of(
             "sendPacket",
@@ -82,10 +82,10 @@ public final class PacketEventsPatch extends ClassPatch {
         protected Boolean computeValue(Class<?> listenerClass) {
             String name = listenerClass.getName();
             String simpleName = listenerClass.getSimpleName();
-            return name.contains(".packetevents.manager.")
-                    || name.contains(".packetevents.util.")
-                    || name.contains(".packetevents.bukkit.")
-                    || name.contains(".packetevents.injector.")
+            return PluginCallerResolver.hasPacketEventsSubpackage(name, ".manager.")
+                    || PluginCallerResolver.hasPacketEventsSubpackage(name, ".util.")
+                    || PluginCallerResolver.hasPacketEventsSubpackage(name, ".bukkit.")
+                    || PluginCallerResolver.hasPacketEventsSubpackage(name, ".injector.")
                     || simpleName.equals("InternalPacketListener")
                     || simpleName.equals("InternalBukkitPacketListener");
         }
@@ -122,15 +122,15 @@ public final class PacketEventsPatch extends ClassPatch {
 
     @Override
     public boolean matchesClass(String internalClassName) {
-        return internalClassName.endsWith(EVENT_MANAGER_SUFFIX)
-                || internalClassName.endsWith(PACKET_RECEIVE_SUFFIX)
-                || internalClassName.endsWith(PACKET_SEND_SUFFIX)
+        return PluginCallerResolver.matchesPacketEventsInternalClass(internalClassName, EVENT_MANAGER_SUFFIX)
+                || PluginCallerResolver.matchesPacketEventsInternalClass(internalClassName, PACKET_RECEIVE_SUFFIX)
+                || PluginCallerResolver.matchesPacketEventsInternalClass(internalClassName, PACKET_SEND_SUFFIX)
                 || isProtocolManagerTarget(internalClassName);
     }
 
     private static boolean isProtocolManagerTarget(String internalClassName) {
-        return internalClassName.endsWith(PROTOCOL_MANAGER_IMPL_SUFFIX)
-                || internalClassName.endsWith(PROTOCOL_MANAGER_ABSTRACT_SUFFIX);
+        return PluginCallerResolver.matchesPacketEventsInternalClass(internalClassName, PROTOCOL_MANAGER_IMPL_SUFFIX)
+                || PluginCallerResolver.matchesPacketEventsInternalClass(internalClassName, PROTOCOL_MANAGER_ABSTRACT_SUFFIX);
     }
 
     @Override

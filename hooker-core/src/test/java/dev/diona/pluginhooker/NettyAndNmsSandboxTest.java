@@ -790,4 +790,198 @@ class NettyAndNmsSandboxTest {
             }
         }
     }
+
+    @Test
+    void shadedPacketEventsEncoderSetHoldDrainsWhileDirectPluginSendsRemainBlocked() throws Exception {
+        // 1. Verify relocated package matching (including hyphenated GrimAC 2.3.76 packetevents-impl / packetevents-api)
+        var pePatch = patchManager.getPatches().stream()
+                .filter(p -> p instanceof dev.diona.pluginhooker.patch.impl.PacketEventsPatch)
+                .findFirst()
+                .orElseThrow();
+        assertTrue(pePatch.matchesClass("ac/grim/grimac/shaded/packetevents-impl/manager/protocol/ProtocolManagerImpl"));
+        assertTrue(pePatch.matchesClass("ac/grim/grimac/shaded/packetevents-impl/impl/netty/manager/protocol/ProtocolManagerAbstract"));
+        assertTrue(pePatch.matchesClass("ac/grim/grimac/shaded/packetevents-api/event/EventManager"));
+        assertTrue(pePatch.matchesClass("ac/grim/grimac/shaded/packetevents-api/event/PacketReceiveEvent"));
+        assertTrue(pePatch.matchesClass("ac/grim/grimac/shaded/packetevents-api/event/PacketSendEvent"));
+        assertFalse(pePatch.matchesClass("com/example/other/manager/protocol/ProtocolManagerImpl"));
+        assertTrue(dev.diona.pluginhooker.util.PluginCallerResolver.hasPacketEventsSubpackage(
+                "ac.grim.grimac.shaded.packetevents-impl.injector.handlers.PacketEventsEncoder", ".injector."
+        ));
+        assertFalse(dev.diona.pluginhooker.util.PluginCallerResolver.hasPacketEventsSubpackage(
+                "com.example.anticheat.manager.packetevents.CustomListener", ".manager."
+        ));
+
+        try (ChildFirstActorLoader grimLoader = new ChildFirstActorLoader(parentLoader, "testplugin.")) {
+            Plugin disabledGrim = SandboxTestFixtures.createMockPlugin(grimLoader, "DisabledGrimAC");
+            grimLoader.setPlugin(disabledGrim);
+            pluginRegistry.registerPlugin(disabledGrim, HookMode.WHITELIST);
+
+            Class<?> encoderClass = Class.forName(
+                    "testplugin.packetevents_impl.injector.handlers.PacketEventsEncoder", true, grimLoader
+            );
+            Class<?> protocolManagerClass = Class.forName(
+                    "testplugin.packetevents_impl.manager.protocol.ProtocolManagerImpl", true, grimLoader
+            );
+            Class<?> channelOperatorClass = Class.forName(
+                    "testplugin.packetevents_impl.netty.channel.ChannelOperatorModernImpl", true, grimLoader
+            );
+            Class<?> grimActor = Class.forName("testplugin.MockNettyPluginActor", true, grimLoader);
+
+            // Also define a literal hyphenated-package class (testplugin/packetevents-impl/injector/handlers/HyphenatedEncoder)
+            // inside grimLoader whose class name does NOT start with "PacketEvents", verifying FLAG_PE_INJECTOR matches
+            // hyphenated packetevents-impl packages by package path alone.
+            byte[] hyphenatedEncoderBytes = buildHyphenatedPeEncoderBytes(
+                    "testplugin/packetevents-impl/injector/handlers/HyphenatedEncoder"
+            );
+            Class<?> hyphenatedEncoderClass = grimLoader.defineChildClass(
+                    "testplugin.packetevents-impl.injector.handlers.HyphenatedEncoder",
+                    hyphenatedEncoderBytes
+            );
+
+            io.netty.channel.ChannelOutboundHandlerAdapter shadedEncoder =
+                    (io.netty.channel.ChannelOutboundHandlerAdapter) encoderClass.getDeclaredConstructor().newInstance();
+            io.netty.channel.ChannelOutboundHandlerAdapter hyphenatedEncoder =
+                    (io.netty.channel.ChannelOutboundHandlerAdapter) hyphenatedEncoderClass.getDeclaredConstructor().newInstance();
+            Object shadedProtocolManager = protocolManagerClass.getDeclaredConstructor().newInstance();
+
+            UUID playerUuid = UUID.randomUUID();
+            Player bukkitPlayer = SandboxTestFixtures.createStubPlayer(playerUuid, "GrimJoinTestPlayer");
+            HookedPlayer hookedPlayer = playerRegistry.registerPlayer(bukkitPlayer);
+
+            java.util.List<Object> downstreamWrites = new java.util.ArrayList<>();
+            ChannelDuplexHandler captureDownstream = new ChannelDuplexHandler() {
+                @Override
+                public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                    downstreamWrites.add(msg);
+                    super.write(ctx, msg, promise);
+                }
+            };
+
+            EmbeddedChannel ch = new EmbeddedChannel(captureDownstream);
+            ch.attr(PlayerChannelResolver.HOOKED_PLAYER_KEY).set(hookedPlayer);
+            ch.pipeline().addLast("pe-encoder-grim", shadedEncoder);
+            ch.pipeline().addLast("pe-encoder-hyphen", hyphenatedEncoder);
+
+            ChannelHandlerContext grimPeCtx = ch.pipeline().context("pe-encoder-grim");
+            ChannelHandlerContext hyphenCtx = ch.pipeline().context("pe-encoder-hyphen");
+            assertNotNull(grimPeCtx);
+            assertNotNull(hyphenCtx);
+
+            try {
+                // 2. PacketEventsEncoder#setHold(true) buffers JOIN_GAME, then external setHold(false) drains it via
+                // this.write(ctx, msg, promise) -> ctx.write(msg, promise) with activeOutboundCtx == null -> MUST PASS
+                encoderClass.getMethod("setHold", Channel.class, boolean.class).invoke(shadedEncoder, ch, true);
+                ByteBuf joinGameBuf = Unpooled.buffer(8).writeLong(0x4A4F494EL);
+                ChannelPromise joinPromise = ch.newPromise();
+                ch.writeAndFlush(joinGameBuf, joinPromise);
+                ch.runPendingTasks();
+                assertTrue(downstreamWrites.isEmpty(), "Packet should remain queued while hold=true");
+                assertFalse(joinPromise.isDone());
+
+                encoderClass.getMethod("setHold", Channel.class, boolean.class).invoke(shadedEncoder, ch, false);
+                ch.runPendingTasks();
+                assertTrue(joinPromise.isSuccess(), "Queued JOIN_GAME promise must succeed on setHold(false)");
+                assertEquals(1, downstreamWrites.size(), "Queued JOIN_GAME packet must reach downstream on setHold(false)");
+                assertSame(joinGameBuf, downstreamWrites.getFirst());
+                ReferenceCountUtil.safeRelease(ch.readOutbound());
+                downstreamWrites.clear();
+
+                // 3. Literal hyphenated testplugin/packetevents-impl/injector/handlers/HyphenatedEncoder draining outside
+                // activeOutboundCtx also passes via FLAG_PE_INJECTOR
+                ByteBuf hyphenBuf = Unpooled.buffer(4).writeInt(777);
+                ChannelPromise hyphenPromise = hyphenCtx.newPromise();
+                hyphenatedEncoderClass.getMethod("drainOne", ChannelHandlerContext.class, Object.class, ChannelPromise.class)
+                        .invoke(hyphenatedEncoder, hyphenCtx, hyphenBuf, hyphenPromise);
+                ch.runPendingTasks();
+                assertTrue(hyphenPromise.isSuccess());
+                assertEquals(1, downstreamWrites.size());
+                assertSame(hyphenBuf, downstreamWrites.getFirst());
+                ReferenceCountUtil.safeRelease(ch.readOutbound());
+                downstreamWrites.clear();
+
+                // 4. Same disabled plugin actively sending via shaded ProtocolManagerImpl, ChannelOperatorModernImpl,
+                // or Sender.forward MUST STILL BE BLOCKED
+                ByteBuf blockedPmBuf = Unpooled.buffer(4).writeInt(801);
+                protocolManagerClass.getMethod("sendPacketSilently", Object.class, Object.class)
+                        .invoke(shadedProtocolManager, ch, blockedPmBuf);
+                ch.runPendingTasks();
+                assertEquals(0, blockedPmBuf.refCnt(), "Relocated shaded ProtocolManagerImpl send must be blocked");
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                ByteBuf blockedOpBuf = Unpooled.buffer(4).writeInt(802);
+                channelOperatorClass.getMethod("writeInContext", Object.class, String.class, Object.class)
+                        .invoke(null, ch, "pe-encoder-grim", blockedOpBuf);
+                ch.runPendingTasks();
+                assertEquals(0, blockedOpBuf.refCnt(), "Relocated shaded ChannelOperatorModernImpl writeInContext must be blocked");
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                ByteBuf blockedSenderBuf = Unpooled.buffer(4).writeInt(803);
+                ChannelPromise senderPromise = grimPeCtx.newPromise();
+                grimActor.getMethod("forwardToContext", ChannelHandlerContext.class, ByteBuf.class, ChannelPromise.class)
+                        .invoke(null, grimPeCtx, blockedSenderBuf, senderPromise);
+                ch.runPendingTasks();
+                assertTrue(senderPromise.isSuccess());
+                assertEquals(0, blockedSenderBuf.refCnt(), "Disabled plugin Sender.forward on PE ctx must be blocked");
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                // 5. Disabled plugin's PacketEventsEncoder#exceptionCaught calling ctx.close() must STILL BE BLOCKED
+                // (resolveDirectChannelCloseCaller must NOT stop at FLAG_PE_INJECTOR)
+                encoderClass.getMethod("triggerExceptionClose", ChannelHandlerContext.class)
+                        .invoke(shadedEncoder, grimPeCtx);
+                ch.runPendingTasks();
+                assertTrue(ch.isOpen(), "Disabled plugin's shaded PacketEventsEncoder must not close channel");
+            } finally {
+                ch.finish();
+                playerRegistry.unregisterPlayer(bukkitPlayer);
+                pluginRegistry.handlePluginDisable(disabledGrim);
+            }
+        }
+    }
+
+    private static byte[] buildHyphenatedPeEncoderBytes(String internalName) {
+        var selfDesc = java.lang.constant.ClassDesc.ofInternalName(internalName);
+        var superDesc = java.lang.constant.ClassDesc.of("io.netty.channel.ChannelOutboundHandlerAdapter");
+        var ctxDesc = java.lang.constant.ClassDesc.of("io.netty.channel.ChannelHandlerContext");
+        var promiseDesc = java.lang.constant.ClassDesc.of("io.netty.channel.ChannelPromise");
+        var futureDesc = java.lang.constant.ClassDesc.of("io.netty.channel.ChannelFuture");
+        return java.lang.classfile.ClassFile.of().build(selfDesc, clb -> {
+            clb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+            clb.withSuperclass(superDesc);
+            clb.withMethodBody(
+                    java.lang.constant.ConstantDescs.INIT_NAME,
+                    java.lang.constant.ConstantDescs.MTD_void,
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    cb -> {
+                        cb.aload(0);
+                        cb.invokespecial(superDesc, java.lang.constant.ConstantDescs.INIT_NAME, java.lang.constant.ConstantDescs.MTD_void);
+                        cb.return_();
+                    }
+            );
+            clb.withMethodBody(
+                    "drainOne",
+                    java.lang.constant.MethodTypeDesc.of(
+                            java.lang.constant.ConstantDescs.CD_void, ctxDesc, java.lang.constant.ConstantDescs.CD_Object, promiseDesc
+                    ),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    cb -> {
+                        cb.aload(1);
+                        cb.aload(2);
+                        cb.aload(3);
+                        cb.invokeinterface(
+                                ctxDesc,
+                                "write",
+                                java.lang.constant.MethodTypeDesc.of(futureDesc, java.lang.constant.ConstantDescs.CD_Object, promiseDesc)
+                        );
+                        cb.pop();
+                        cb.aload(1);
+                        cb.invokeinterface(ctxDesc, "flush", java.lang.constant.MethodTypeDesc.of(ctxDesc));
+                        cb.pop();
+                        cb.return_();
+                    }
+            );
+        });
+    }
 }

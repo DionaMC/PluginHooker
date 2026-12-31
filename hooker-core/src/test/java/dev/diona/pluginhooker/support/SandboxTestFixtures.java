@@ -236,6 +236,10 @@ public final class SandboxTestFixtures {
             this.plugin = plugin;
         }
 
+        public Class<?> defineChildClass(String binaryName, byte[] bytes) {
+            return defineClass(binaryName, bytes, 0, bytes.length);
+        }
+
         @Override
         protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
             if (name.startsWith(childFirstPrefix)) {

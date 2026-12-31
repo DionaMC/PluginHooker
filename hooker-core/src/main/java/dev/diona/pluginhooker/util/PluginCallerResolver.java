@@ -35,6 +35,8 @@ public final class PluginCallerResolver {
     private static final int FLAG_NETTY_CODEC_HANDLER = 1 << 9;
     private static final int FLAG_PE_INJECTOR = 1 << 10;
 
+    private static final String PACKETEVENTS_TOKEN = "packetevents";
+
     private static final Set<String> PE_SEND_DELEGATE_SIMPLE_NAMES = Set.of(
             "ProtocolManagerImpl",
             "ProtocolManagerAbstract",
@@ -93,15 +95,17 @@ public final class PluginCallerResolver {
                 }
             }
             if (PE_SEND_DELEGATE_SIMPLE_NAMES.contains(simpleName)
-                    || name.contains(".packetevents.manager.protocol.")
-                    || name.contains(".packetevents.manager.player.")) {
+                    || hasPacketEventsSubpackage(name, ".manager.protocol.")
+                    || hasPacketEventsSubpackage(name, ".manager.player.")) {
                 flags |= FLAG_PE_SEND_DELEGATE;
             }
             if (PE_CLOSE_DELEGATE_SIMPLE_NAMES.contains(simpleName)
-                    || name.contains(".packetevents.netty.channel.")) {
+                    || hasPacketEventsSubpackage(name, ".netty.channel.")) {
                 flags |= FLAG_PE_CLOSE_DELEGATE;
             }
-            if (name.contains(".packetevents.injector.")) {
+            if (hasPacketEventsSubpackage(name, ".injector.")
+                    || simpleName.equals("PacketEventsEncoder")
+                    || simpleName.equals("PacketEventsDecoder")) {
                 flags |= FLAG_PE_INJECTOR;
             }
             return flags;
@@ -109,6 +113,44 @@ public final class PluginCallerResolver {
     };
 
     private PluginCallerResolver() {
+    }
+
+    /**
+     * Returns true if dot-separated {@code className} contains a package segment containing
+     * {@code "packetevents"} (e.g. {@code .packetevents.}, {@code .packetevents-impl.},
+     * {@code .packetevents_api.}).
+     */
+    public static boolean hasPacketEventsPackage(String className) {
+        int peIdx = className.indexOf(PACKETEVENTS_TOKEN);
+        return peIdx >= 0 && className.indexOf('.', peIdx + PACKETEVENTS_TOKEN.length()) >= 0;
+    }
+
+    /**
+     * Returns true if dot-separated {@code className} contains a package segment containing
+     * {@code "packetevents"} followed by {@code subpackage} (e.g. {@code ".injector."},
+     * {@code ".manager.protocol."}, {@code ".netty.channel."}).
+     */
+    public static boolean hasPacketEventsSubpackage(String className, String subpackage) {
+        int peIdx = className.indexOf(PACKETEVENTS_TOKEN);
+        if (peIdx < 0) {
+            return false;
+        }
+        int afterSegment = className.indexOf('.', peIdx + PACKETEVENTS_TOKEN.length());
+        return afterSegment >= 0 && className.indexOf(subpackage, afterSegment) >= 0;
+    }
+
+    /**
+     * Returns true if slash-separated JVM internal name {@code internalName} ends with {@code suffix}
+     * (starting with {@code '/'}) and has a preceding package segment containing {@code "packetevents"}
+     * (e.g. {@code packetevents/}, {@code packetevents-impl/}, {@code packetevents_api/}).
+     */
+    public static boolean matchesPacketEventsInternalClass(String internalName, String suffix) {
+        if (!internalName.endsWith(suffix)) {
+            return false;
+        }
+        int prefixEnd = internalName.length() - suffix.length();
+        int peIdx = internalName.indexOf(PACKETEVENTS_TOKEN);
+        return peIdx >= 0 && peIdx + PACKETEVENTS_TOKEN.length() <= prefixEnd;
     }
 
     /**
@@ -346,7 +388,7 @@ public final class PluginCallerResolver {
                     continue;
                 }
                 int flags = CLASS_FLAGS.get(callerClass);
-                if ((flags & FLAG_NETTY_CODEC_HANDLER) != 0) {
+                if ((flags & (FLAG_NETTY_CODEC_HANDLER | FLAG_PE_INJECTOR)) != 0) {
                     return null;
                 }
                 if ((flags & (FLAG_NETTY | FLAG_SELF_PACKAGE)) != 0) {
