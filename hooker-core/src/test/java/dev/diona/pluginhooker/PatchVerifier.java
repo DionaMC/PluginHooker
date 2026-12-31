@@ -61,7 +61,8 @@ public final class PatchVerifier {
             "com/github/retrooper/packetevents/event/EventManager",
             "com/github/retrooper/packetevents/event/PacketReceiveEvent",
             "com/github/retrooper/packetevents/event/PacketSendEvent",
-            "io/github/retrooper/packetevents/manager/protocol/ProtocolManagerImpl"
+            "io/github/retrooper/packetevents/manager/protocol/ProtocolManagerImpl",
+            "io/github/retrooper/packetevents/impl/netty/manager/protocol/ProtocolManagerAbstract"
     );
 
     private static final List<String> PAPER_26_3_TARGETS = List.of(
@@ -221,6 +222,7 @@ public final class PatchVerifier {
             boolean foundWriteTwoArg = false;
             boolean foundWriteAndFlushOneArg = false;
             boolean foundWriteAndFlushTwoArg = false;
+            boolean foundFireChannelRead = false;
             for (MethodModel method : model.methods()) {
                 String name = method.methodName().stringValue();
                 String desc = method.methodType().stringValue();
@@ -249,10 +251,33 @@ public final class PatchVerifier {
                     if (!containsIntConstant(method, HookIds.GUARD_NETTY_OUTBOUND_WRITE)) {
                         throw new AssertionError("[" + envName + "] AbstractChannelHandlerContext.writeAndFlush(Object, ChannelPromise) missing GUARD_NETTY_OUTBOUND_WRITE");
                     }
+                } else if (name.equals("fireChannelRead")
+                        && desc.equals("(Ljava/lang/Object;)Lio/netty/channel/ChannelHandlerContext;")) {
+                    foundFireChannelRead = true;
+                    if (!containsIntConstant(method, HookIds.GUARD_NETTY_INBOUND_FIRE_READ)) {
+                        throw new AssertionError("[" + envName + "] AbstractChannelHandlerContext.fireChannelRead(Object) missing GUARD_NETTY_INBOUND_FIRE_READ");
+                    }
                 }
             }
-            if (!foundWriteOneArg || !foundWriteTwoArg || !foundWriteAndFlushOneArg || !foundWriteAndFlushTwoArg) {
-                throw new AssertionError("[" + envName + "] Missing expected write/writeAndFlush overloads on AbstractChannelHandlerContext");
+            if (!foundWriteOneArg || !foundWriteTwoArg || !foundWriteAndFlushOneArg || !foundWriteAndFlushTwoArg || !foundFireChannelRead) {
+                throw new AssertionError("[" + envName + "] Missing expected write/writeAndFlush/fireChannelRead overloads on AbstractChannelHandlerContext");
+            }
+        } else if (envName.startsWith("Paper ")
+                && (internalName.equals("org/bukkit/craftbukkit/CraftServer")
+                || internalName.equals("org/bukkit/craftbukkit/CraftWorld"))) {
+            ClassModel model = ClassFile.of().parse(transformedBytes);
+            boolean foundGetEntity = false;
+            for (MethodModel method : model.methods()) {
+                if (method.methodName().equalsString("getEntity")
+                        && method.methodType().equalsString("(Ljava/util/UUID;)Lorg/bukkit/entity/Entity;")) {
+                    foundGetEntity = true;
+                    if (!containsIntConstant(method, HookIds.FILTER_GET_ENTITY)) {
+                        throw new AssertionError("[" + envName + "] " + internalName + ".getEntity(UUID) missing FILTER_GET_ENTITY");
+                    }
+                }
+            }
+            if (!foundGetEntity) {
+                throw new AssertionError("[" + envName + "] Missing getEntity(UUID) on " + internalName);
             }
         } else if (internalName.endsWith("/entity/CraftPlayer")) {
             ClassModel model = ClassFile.of().parse(transformedBytes);

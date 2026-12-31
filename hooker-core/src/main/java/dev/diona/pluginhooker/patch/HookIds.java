@@ -22,6 +22,7 @@ public final class HookIds {
     public static final int GUARD_PROTOCOLLIB_SEND_PACKET = 14;
     public static final int GUARD_PACKETEVENTS_SEND_PACKET = 15;
     public static final int GUARD_NETTY_OUTBOUND_WRITE = 16;
+    public static final int GUARD_NETTY_INBOUND_FIRE_READ = 17;
     public static final int GUARD_NETTY_CLOSE = 18;
 
     // Return-value filter hooks
@@ -29,6 +30,7 @@ public final class HookIds {
     public static final int FILTER_WORLD_PLAYERS = 102;
     public static final int FILTER_GET_PLAYER = 103;
     public static final int FILTER_ENTITY_COLLECTION = 104;
+    public static final int FILTER_GET_ENTITY = 105;
 
     // Notification hooks
     public static final int NOTIFY_NETTY_HANDLER_ADD = 201;

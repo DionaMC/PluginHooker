@@ -5,11 +5,14 @@ import java.lang.classfile.CodeElement;
 import java.lang.classfile.CodeTransform;
 import java.lang.classfile.Label;
 import java.lang.classfile.Opcode;
+import java.lang.classfile.instruction.ExceptionCatch;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.ReturnInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Reusable bytecode transformation operators built on the JDK 25 {@link java.lang.classfile} API.
@@ -220,6 +223,36 @@ public final class CodeTransforms {
     }
 
     /**
+     * Injects a guard check at the start of a fluent method returning {@code this}
+     * (e.g. Netty {@code AbstractChannelHandlerContext#fireChannelRead(Object)}):
+     * {@code if (HookBridge.HAS_HOOKED_PLUGINS && HookBridge.checkGuard(hookId, arg0, arg1, arg2)) return this;}
+     */
+    public static CodeTransform guardThisReturnEntry(int hookId, ArgSpec arg0, ArgSpec arg1, ArgSpec arg2) {
+        return new CodeTransform() {
+            @Override
+            public void atStart(CodeBuilder cb) {
+                Label continueLabel = cb.newLabel();
+                cb.getstatic(BRIDGE_DESC, "HAS_HOOKED_PLUGINS", ConstantDescs.CD_boolean);
+                cb.ifeq(continueLabel);
+                cb.ldc(hookId);
+                arg0.emit(cb);
+                arg1.emit(cb);
+                arg2.emit(cb);
+                cb.invokestatic(BRIDGE_DESC, "checkGuard", GUARD_MTD);
+                cb.ifeq(continueLabel);
+                cb.aload(0);
+                cb.areturn();
+                cb.labelBinding(continueLabel);
+            }
+
+            @Override
+            public void accept(CodeBuilder cb, CodeElement element) {
+                cb.with(element);
+            }
+        };
+    }
+
+    /**
      * Intercepts all reference returns ({@code areturn}) and passes the return value through
      * {@code HookBridge.filterReturn(returnValue, hookId, receiver)} when hooked plugins are active.
      */
@@ -344,23 +377,56 @@ public final class CodeTransforms {
 
     /**
      * Wraps {@code io.netty.channel.Channel#write} and {@code writeAndFlush} invocations inside raw NMS
-     * {@code Connection}/{@code NetworkManager} classes with one-shot notifications so {@code TailContext}
-     * recognizes server-dispatched NMS packet writes in O(1) without {@link StackWalker#walk}.
+     * {@code Connection}/{@code NetworkManager} classes with exception-safe one-shot notifications so
+     * {@code TailContext} recognizes server-dispatched NMS packet writes in O(1) without {@link StackWalker#walk}
+     * and never leaves the thread-local flag set if the invocation throws before entering {@code TailContext}.
      */
     public static CodeTransform wrapNmsChannelWriteCalls(int notifyHookId) {
-        return (cb, element) -> {
-            if (isChannelWriteCall(element)) {
-                cb.ldc(notifyHookId);
-                cb.getstatic(ConstantDescs.CD_Boolean, "TRUE", ConstantDescs.CD_Boolean);
-                cb.aconst_null();
-                cb.invokestatic(BRIDGE_DESC, "onNotify", NOTIFY_MTD);
-                cb.with(element);
-                cb.ldc(notifyHookId);
-                cb.aconst_null();
-                cb.aconst_null();
-                cb.invokestatic(BRIDGE_DESC, "onNotify", NOTIFY_MTD);
-            } else {
-                cb.with(element);
+        return new CodeTransform() {
+            private final List<ExceptionCatch> deferredCatches = new ArrayList<>();
+
+            @Override
+            public void accept(CodeBuilder cb, CodeElement element) {
+                if (element instanceof ExceptionCatch ec) {
+                    deferredCatches.add(ec);
+                    return;
+                }
+                if (isChannelWriteCall(element)) {
+                    Label tryStart = cb.newLabel();
+                    Label tryEnd = cb.newLabel();
+                    Label handler = cb.newLabel();
+                    Label after = cb.newLabel();
+                    cb.ldc(notifyHookId);
+                    cb.getstatic(ConstantDescs.CD_Boolean, "TRUE", ConstantDescs.CD_Boolean);
+                    cb.aconst_null();
+                    cb.invokestatic(BRIDGE_DESC, "onNotify", NOTIFY_MTD);
+                    cb.labelBinding(tryStart);
+                    cb.with(element);
+                    cb.labelBinding(tryEnd);
+                    cb.ldc(notifyHookId);
+                    cb.aconst_null();
+                    cb.aconst_null();
+                    cb.invokestatic(BRIDGE_DESC, "onNotify", NOTIFY_MTD);
+                    cb.goto_(after);
+                    cb.exceptionCatchAll(tryStart, tryEnd, handler);
+                    cb.labelBinding(handler);
+                    cb.ldc(notifyHookId);
+                    cb.aconst_null();
+                    cb.aconst_null();
+                    cb.invokestatic(BRIDGE_DESC, "onNotify", NOTIFY_MTD);
+                    cb.athrow();
+                    cb.labelBinding(after);
+                } else {
+                    cb.with(element);
+                }
+            }
+
+            @Override
+            public void atEnd(CodeBuilder cb) {
+                for (ExceptionCatch ec : deferredCatches) {
+                    cb.with(ec);
+                }
+                deferredCatches.clear();
             }
         };
     }

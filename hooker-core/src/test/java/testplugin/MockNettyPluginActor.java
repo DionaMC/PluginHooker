@@ -40,6 +40,30 @@ public final class MockNettyPluginActor extends ChannelDuplexHandler {
             super.write(ctx, buf, promise);
             ctx.flush();
         }
+
+        @Override
+        public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+            ctx.close(promise);
+        }
+
+        @Override
+        public void disconnect(ChannelHandlerContext ctx, ChannelPromise promise) {
+            ctx.disconnect(promise);
+        }
+
+        public void closeViaSuper(ChannelHandlerContext ctx, ChannelPromise promise) throws Exception {
+            super.close(ctx, promise);
+        }
+    }
+
+    public static final class SimulatedIntaveReceiver extends io.netty.channel.ChannelInboundHandlerAdapter {
+        public void injectDirect(ChannelHandlerContext ctx, ByteBuf buf) {
+            ctx.fireChannelRead(buf);
+        }
+
+        public void injectViaSuperChannelRead(ChannelHandlerContext ctx, ByteBuf buf) throws Exception {
+            super.channelRead(ctx, buf);
+        }
     }
 
     @Override
@@ -89,6 +113,36 @@ public final class MockNettyPluginActor extends ChannelDuplexHandler {
 
     public static void sendViaSuperWriteMethod(ChannelHandlerContext ctx, ByteBuf buf, ChannelPromise promise) throws Exception {
         new SimulatedIntaveSender().sendNonSilentViaSuperWrite(ctx, buf, promise);
+    }
+
+    public static void closeViaHandlerCloseMethod(ChannelHandlerContext ctx, ChannelPromise promise) {
+        new SimulatedIntaveSender().close(ctx, promise);
+    }
+
+    public static void disconnectViaHandlerDisconnectMethod(ChannelHandlerContext ctx, ChannelPromise promise) {
+        new SimulatedIntaveSender().disconnect(ctx, promise);
+    }
+
+    public static void closeViaSuperCloseMethod(ChannelHandlerContext ctx, ChannelPromise promise) throws Exception {
+        new SimulatedIntaveSender().closeViaSuper(ctx, promise);
+    }
+
+    public static void fireChannelReadToContext(ChannelHandlerContext ctx, ByteBuf buf) {
+        new SimulatedIntaveReceiver().injectDirect(ctx, buf);
+    }
+
+    public static void fireChannelReadViaAdapter(ChannelHandlerContext ctx, ByteBuf buf) throws Exception {
+        new SimulatedIntaveReceiver().injectViaSuperChannelRead(ctx, buf);
+    }
+
+    public static Object fireChannelReadViaSharedPeOperator(
+            Class<?> peOperatorClass,
+            Channel ch,
+            String handlerName,
+            Object msg
+    ) throws Exception {
+        return peOperatorClass.getMethod("fireChannelReadInContext", Channel.class, String.class, Object.class)
+                .invoke(null, ch, handlerName, msg);
     }
 
     public static ChannelFuture directClose(Channel ch) {

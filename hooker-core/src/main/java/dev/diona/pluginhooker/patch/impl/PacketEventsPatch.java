@@ -47,6 +47,8 @@ public final class PacketEventsPatch extends ClassPatch {
     private static final String PACKET_RECEIVE_SUFFIX = "packetevents/event/PacketReceiveEvent";
     private static final String PACKET_SEND_SUFFIX = "packetevents/event/PacketSendEvent";
     private static final String PROTOCOL_MANAGER_IMPL_SUFFIX = "packetevents/manager/protocol/ProtocolManagerImpl";
+    private static final String PROTOCOL_MANAGER_ABSTRACT_SUFFIX =
+            "packetevents/impl/netty/manager/protocol/ProtocolManagerAbstract";
 
     private static final Set<String> PROTOCOL_SEND_METHODS = Set.of(
             "sendPacket",
@@ -123,7 +125,12 @@ public final class PacketEventsPatch extends ClassPatch {
         return internalClassName.endsWith(EVENT_MANAGER_SUFFIX)
                 || internalClassName.endsWith(PACKET_RECEIVE_SUFFIX)
                 || internalClassName.endsWith(PACKET_SEND_SUFFIX)
-                || internalClassName.endsWith(PROTOCOL_MANAGER_IMPL_SUFFIX);
+                || isProtocolManagerTarget(internalClassName);
+    }
+
+    private static boolean isProtocolManagerTarget(String internalClassName) {
+        return internalClassName.endsWith(PROTOCOL_MANAGER_IMPL_SUFFIX)
+                || internalClassName.endsWith(PROTOCOL_MANAGER_ABSTRACT_SUFFIX);
     }
 
     @Override
@@ -134,7 +141,7 @@ public final class PacketEventsPatch extends ClassPatch {
 
     @Override
     protected ClassTransform createTransform(String internalClassName, ClassModel classModel) {
-        if (internalClassName.endsWith(PROTOCOL_MANAGER_IMPL_SUFFIX)) {
+        if (isProtocolManagerTarget(internalClassName)) {
             return ClassTransform.transformingMethodBodies(
                     method -> PROTOCOL_SEND_METHODS.contains(method.methodName().stringValue())
                             && method.methodTypeSymbol().parameterCount() == 2,

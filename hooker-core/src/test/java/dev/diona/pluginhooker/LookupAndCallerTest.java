@@ -252,7 +252,18 @@ class LookupAndCallerTest {
                 );
                 assertTrue((Boolean) actorClass.getMethod("callViaAdventureWrapper", Supplier.class).invoke(null, cmdTargetingUuid));
 
-                // 4. closeInventory guard
+                // 4. FILTER_GET_ENTITY hides disabled players while keeping enabled players and non-player entities
+                Supplier<Object> getDisabledEntity = () -> HookBridge.filterReturn(disabledPlayer, HookIds.FILTER_GET_ENTITY, null);
+                assertNull(actorClass.getMethod("callViaAdventureWrapper", Supplier.class).invoke(null, getDisabledEntity));
+
+                Supplier<Object> getEnabledEntity = () -> HookBridge.filterReturn(enabledPlayer, HookIds.FILTER_GET_ENTITY, null);
+                assertSame(enabledPlayer, actorClass.getMethod("callViaAdventureWrapper", Supplier.class).invoke(null, getEnabledEntity));
+
+                Object nonPlayerEntity = "NonPlayerEntityStub";
+                Supplier<Object> getNonPlayerEntity = () -> HookBridge.filterReturn(nonPlayerEntity, HookIds.FILTER_GET_ENTITY, null);
+                assertSame(nonPlayerEntity, actorClass.getMethod("callViaAdventureWrapper", Supplier.class).invoke(null, getNonPlayerEntity));
+
+                // 5. closeInventory guard
                 Supplier<Boolean> closeInvDisabled = () -> HookBridge.checkGuard(
                         HookIds.GUARD_PLAYER_CLOSE_INVENTORY, disabledPlayer, null, null
                 );

@@ -70,6 +70,13 @@ public class Connection {
         this.channel.writeAndFlush(packet, this.channel.voidPromise());
     }
 
+    public void sendSwallowingChannelError(Object packet) {
+        try {
+            this.channel.writeAndFlush(packet);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
     public void sendPacketAndScheduleNettyTask(Object packet, boolean flush, Runnable task) {
         this.sentPackets++;
         if (task != null) {

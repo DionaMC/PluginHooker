@@ -196,6 +196,7 @@ public final class PatchManager {
             case HookIds.GUARD_PROTOCOLLIB_SEND_PACKET -> protocolLibPatch.handleSendOrReceivePacket(arg0, arg1);
             case HookIds.GUARD_PACKETEVENTS_SEND_PACKET -> packetEventsPatch.handleSendPacket(arg0, arg1, arg2);
             case HookIds.GUARD_NETTY_OUTBOUND_WRITE -> nettyPipelinePatch.handleOutboundWrite(arg0, arg1, arg2);
+            case HookIds.GUARD_NETTY_INBOUND_FIRE_READ -> nettyPipelinePatch.handleInboundFireRead(arg0, arg1);
             case HookIds.GUARD_NETTY_CLOSE -> nettyPipelinePatch.handleChannelClose(arg0, arg1);
             default -> false;
         };
@@ -207,6 +208,7 @@ public final class PatchManager {
             case HookIds.FILTER_WORLD_PLAYERS -> bukkitLookupPatch.filterWorldPlayers(returnValue);
             case HookIds.FILTER_GET_PLAYER -> bukkitLookupPatch.filterGetPlayer(returnValue);
             case HookIds.FILTER_ENTITY_COLLECTION -> bukkitLookupPatch.filterEntityCollection(returnValue);
+            case HookIds.FILTER_GET_ENTITY -> bukkitLookupPatch.filterGetEntity(returnValue);
             default -> returnValue;
         };
     }

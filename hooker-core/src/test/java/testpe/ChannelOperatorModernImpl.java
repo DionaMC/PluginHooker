@@ -21,6 +21,11 @@ public final class ChannelOperatorModernImpl {
         return ctx.writeAndFlush(msg);
     }
 
+    public static Object fireChannelReadInContext(Channel channel, String handlerName, Object msg) {
+        ChannelHandlerContext ctx = channel.pipeline().context(handlerName);
+        return ctx.fireChannelRead(msg);
+    }
+
     public static Object close(Channel channel) {
         return channel.close();
     }

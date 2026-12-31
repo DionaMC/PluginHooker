@@ -38,6 +38,7 @@ public final class BukkitLookupPatch extends ClassPatch {
     private static final ClassDesc COLLECTION_DESC = ClassDesc.of("java.util.Collection");
     private static final ClassDesc LIST_DESC = ClassDesc.of("java.util.List");
     private static final ClassDesc PLAYER_DESC = ClassDesc.of("org.bukkit.entity.Player");
+    private static final ClassDesc ENTITY_DESC = ClassDesc.of("org.bukkit.entity.Entity");
     private static final ClassDesc UUID_DESC = ClassDesc.of("java.util.UUID");
 
     private static final Set<String> WORLD_ENTITY_LIST_METHODS = Set.of(
@@ -101,6 +102,9 @@ public final class BukkitLookupPatch extends ClassPatch {
                         return returnType.equals(PLAYER_DESC)
                                 && (param0.equals(ConstantDescs.CD_String) || param0.equals(UUID_DESC));
                     }
+                    if (name.equals("getEntity") && mtd.parameterCount() == 1) {
+                        return returnType.equals(ENTITY_DESC) && mtd.parameterType(0).equals(UUID_DESC);
+                    }
                     return false;
                 },
                 (mb, element) -> {
@@ -108,9 +112,11 @@ public final class BukkitLookupPatch extends ClassPatch {
                         var methodOpt = codeModel.parent();
                         String name = methodOpt.map(m -> m.methodName().stringValue()).orElse("");
                         ClassDesc returnType = methodOpt.map(m -> m.methodTypeSymbol().returnType()).orElse(COLLECTION_DESC);
-                        int hookId = (name.equals("getOnlinePlayers") || name.equals("matchPlayer"))
-                                ? HookIds.FILTER_ONLINE_PLAYERS
-                                : HookIds.FILTER_GET_PLAYER;
+                        int hookId = switch (name) {
+                            case "getOnlinePlayers", "matchPlayer" -> HookIds.FILTER_ONLINE_PLAYERS;
+                            case "getEntity" -> HookIds.FILTER_GET_ENTITY;
+                            default -> HookIds.FILTER_GET_PLAYER;
+                        };
                         mb.transformCode(
                                 codeModel,
                                 CodeTransforms.filterObjectReturn(hookId, returnType, ArgSpec.thisRef())
@@ -136,6 +142,10 @@ public final class BukkitLookupPatch extends ClassPatch {
                     if (name.equals("getPlayersSeeingChunk")) {
                         return returnType.equals(COLLECTION_DESC) || returnType.equals(LIST_DESC);
                     }
+                    if (name.equals("getEntity") && method.methodTypeSymbol().parameterCount() == 1) {
+                        return returnType.equals(ENTITY_DESC)
+                                && method.methodTypeSymbol().parameterType(0).equals(UUID_DESC);
+                    }
                     return WORLD_ENTITY_LIST_METHODS.contains(name)
                             && (returnType.equals(LIST_DESC) || returnType.equals(COLLECTION_DESC));
                 },
@@ -144,9 +154,11 @@ public final class BukkitLookupPatch extends ClassPatch {
                         var methodOpt = codeModel.parent();
                         String name = methodOpt.map(m -> m.methodName().stringValue()).orElse("");
                         ClassDesc returnType = methodOpt.map(m -> m.methodTypeSymbol().returnType()).orElse(LIST_DESC);
-                        int hookId = (name.equals("getPlayers") || name.equals("getPlayersSeeingChunk"))
-                                ? HookIds.FILTER_WORLD_PLAYERS
-                                : HookIds.FILTER_ENTITY_COLLECTION;
+                        int hookId = switch (name) {
+                            case "getPlayers", "getPlayersSeeingChunk" -> HookIds.FILTER_WORLD_PLAYERS;
+                            case "getEntity" -> HookIds.FILTER_GET_ENTITY;
+                            default -> HookIds.FILTER_ENTITY_COLLECTION;
+                        };
                         mb.transformCode(
                                 codeModel,
                                 CodeTransforms.filterObjectReturn(hookId, returnType, ArgSpec.thisRef())
@@ -200,7 +212,18 @@ public final class BukkitLookupPatch extends ClassPatch {
     }
 
     public Object filterGetPlayer(Object returnValue) {
-        if (!config.bukkitApi().isHideFromGetPlayer()
+        return filterSinglePlayer(returnValue, config.bukkitApi().isHideFromGetPlayer());
+    }
+
+    public Object filterGetEntity(Object returnValue) {
+        return filterSinglePlayer(
+                returnValue,
+                config.bukkitApi().isHideFromGetPlayer() || config.bukkitApi().isHideFromEntityLists()
+        );
+    }
+
+    private Object filterSinglePlayer(Object returnValue, boolean hideEnabled) {
+        if (!hideEnabled
                 || !playerRegistry.hasAnyPlayerWithDisabledPlugin()
                 || !(returnValue instanceof Player player)) {
             return returnValue;

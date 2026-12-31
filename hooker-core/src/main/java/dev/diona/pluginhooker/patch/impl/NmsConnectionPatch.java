@@ -74,9 +74,6 @@ public final class NmsConnectionPatch extends ClassPatch {
                 || internalClassName.endsWith("/ServerGamePacketListenerImpl");
         boolean isRawConnection = internalClassName.equals("net/minecraft/network/Connection")
                 || internalClassName.endsWith("/NetworkManager");
-        CodeTransform channelWriteWrapper = isRawConnection
-                ? CodeTransforms.wrapNmsChannelWriteCalls(HookIds.NOTIFY_NMS_INTERNAL_WRITE)
-                : null;
 
         return ClassTransform.transformingMethods(
                 method -> isTargetGuardMethod(method, isGameConnection, isRawConnection)
@@ -123,7 +120,9 @@ public final class NmsConnectionPatch extends ClassPatch {
                                 );
                             }
                         }
-                        if (channelWriteWrapper != null && containsChannelWriteCall(codeModel)) {
+                        if (isRawConnection && containsChannelWriteCall(codeModel)) {
+                            CodeTransform channelWriteWrapper =
+                                    CodeTransforms.wrapNmsChannelWriteCalls(HookIds.NOTIFY_NMS_INTERNAL_WRITE);
                             transform = transform != null ? transform.andThen(channelWriteWrapper) : channelWriteWrapper;
                         }
                         if (transform != null) {

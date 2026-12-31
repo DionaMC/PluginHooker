@@ -26,15 +26,14 @@ public final class PluginCallerResolver {
     private static final int FLAG_SELF_PACKAGE = 1;
     private static final int FLAG_NETTY = 1 << 1;
     private static final int FLAG_ABSTRACT_HANDLER_CTX = 1 << 2;
-    private static final int FLAG_CHANNEL_HANDLER = 1 << 3;
-    private static final int FLAG_EVENT_BOUNDARY = 1 << 4;
-    private static final int FLAG_API_WRAPPER = 1 << 5;
-    private static final int FLAG_PROTOCOLLIB_DELEGATE = 1 << 6;
-    private static final int FLAG_PROTOCOLLIB_INTERNAL = 1 << 7;
-    private static final int FLAG_PE_SEND_DELEGATE = 1 << 8;
-    private static final int FLAG_PE_CLOSE_DELEGATE = 1 << 9;
-    private static final int FLAG_NETTY_CODEC_HANDLER = 1 << 10;
-    private static final int FLAG_PE_INJECTOR = 1 << 11;
+    private static final int FLAG_EVENT_BOUNDARY = 1 << 3;
+    private static final int FLAG_API_WRAPPER = 1 << 4;
+    private static final int FLAG_PROTOCOLLIB_DELEGATE = 1 << 5;
+    private static final int FLAG_PROTOCOLLIB_INTERNAL = 1 << 6;
+    private static final int FLAG_PE_SEND_DELEGATE = 1 << 7;
+    private static final int FLAG_PE_CLOSE_DELEGATE = 1 << 8;
+    private static final int FLAG_NETTY_CODEC_HANDLER = 1 << 9;
+    private static final int FLAG_PE_INJECTOR = 1 << 10;
 
     private static final Set<String> PE_SEND_DELEGATE_SIMPLE_NAMES = Set.of(
             "ProtocolManagerImpl",
@@ -73,9 +72,6 @@ public final class PluginCallerResolver {
                 if (name.startsWith("io.netty.handler.") && ChannelHandler.class.isAssignableFrom(clazz)) {
                     flags |= FLAG_NETTY_CODEC_HANDLER;
                 }
-            }
-            if (ChannelHandler.class.isAssignableFrom(clazz)) {
-                flags |= FLAG_CHANNEL_HANDLER;
             }
             if (name.equals("org.bukkit.plugin.RegisteredListener")
                     || name.equals("org.bukkit.plugin.SimplePluginManager")
@@ -333,11 +329,11 @@ public final class PluginCallerResolver {
     }
 
     /**
-     * Resolves the calling plugin for a direct {@code channel.write/writeAndFlush(msg)} or
-     * {@code ctx.write/writeAndFlush(msg)} call (including calls routed through standalone or shaded
-     * PacketEvents {@code ChannelHelper}).
+     * Resolves the calling plugin for a direct {@code channel.write/writeAndFlush(msg)},
+     * {@code ctx.write/writeAndFlush(msg)}, or non-head {@code ctx.fireChannelRead(msg)} call
+     * (including calls routed through standalone or shaded PacketEvents {@code ChannelHelper}).
      */
-    public static Plugin resolveDirectOutboundWriteCaller(PluginRegistry registry, ClassLoader selfLoader) {
+    public static Plugin resolveDirectNettyContextCaller(PluginRegistry registry, ClassLoader selfLoader) {
         if (!registry.hasHookedPlugins()) {
             return null;
         }
@@ -419,6 +415,9 @@ public final class PluginCallerResolver {
                         }
                     }
                     adjacentToEntry = false;
+                    if ((flags & FLAG_NETTY_CODEC_HANDLER) != 0) {
+                        return null;
+                    }
                     if ((flags & FLAG_NETTY) != 0) {
                         continue;
                     }
@@ -429,12 +428,6 @@ public final class PluginCallerResolver {
                     }
                     if ((flags & FLAG_PE_CLOSE_DELEGATE) != 0) {
                         continue;
-                    }
-                    if ((flags & FLAG_CHANNEL_HANDLER) != 0) {
-                        String methodName = frame.getMethodName();
-                        if (methodName.equals("close") || methodName.equals("disconnect")) {
-                            return null;
-                        }
                     }
                     candidate = resolveHookedPluginFromLoader(registry, loader);
                     if (candidate == null) {

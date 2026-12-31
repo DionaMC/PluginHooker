@@ -585,4 +585,209 @@ class NettyAndNmsSandboxTest {
             }
         }
     }
+
+    @Test
+    void nonHeadInboundFireReadHandlerCloseBypassAndNmsWriteExceptionCleanup() throws Exception {
+        try (ChildFirstActorLoader peLoader = new ChildFirstActorLoader(parentLoader, "testpe.");
+             ChildFirstActorLoader disabledLoader = new ChildFirstActorLoader(peLoader, "testplugin.");
+             ChildFirstActorLoader enabledLoader = new ChildFirstActorLoader(peLoader, "testplugin.")) {
+            Plugin sharedPe = SandboxTestFixtures.createMockPlugin(peLoader, "packetevents");
+            peLoader.setPlugin(sharedPe);
+            Plugin disabledPlugin = SandboxTestFixtures.createMockPlugin(disabledLoader, "DisabledIntave");
+            disabledLoader.setPlugin(disabledPlugin);
+            Plugin enabledPlugin = SandboxTestFixtures.createMockPlugin(enabledLoader, "EnabledIntave");
+            enabledLoader.setPlugin(enabledPlugin);
+
+            pluginRegistry.registerPlugin(disabledPlugin, HookMode.WHITELIST);
+            pluginRegistry.registerPlugin(enabledPlugin, HookMode.WHITELIST);
+
+            Class<?> peOperatorClass = Class.forName("testpe.ChannelOperatorModernImpl", true, peLoader);
+            Class<?> disabledActor = Class.forName("testplugin.MockNettyPluginActor", true, disabledLoader);
+            Class<?> enabledActor = Class.forName("testplugin.MockNettyPluginActor", true, enabledLoader);
+            ChannelDuplexHandler disabledHandler = (ChannelDuplexHandler) disabledActor.getDeclaredConstructor().newInstance();
+
+            UUID playerUuid = UUID.randomUUID();
+            Player bukkitPlayer = SandboxTestFixtures.createStubPlayer(playerUuid, "InboundCloseTestPlayer");
+            HookedPlayer hookedPlayer = playerRegistry.registerPlayer(bukkitPlayer);
+            hookedPlayer.enablePlugin(enabledPlugin);
+
+            java.util.List<Object> receivedInbound = new java.util.ArrayList<>();
+            io.netty.handler.codec.MessageToMessageDecoder<String> multiInboundDecoder =
+                    new io.netty.handler.codec.MessageToMessageDecoder<>(String.class) {
+                        @Override
+                        protected void decode(ChannelHandlerContext ctx, String msg, java.util.List<Object> out) {
+                            out.add(Unpooled.copiedBuffer((msg + "-in1").getBytes()));
+                            out.add(Unpooled.copiedBuffer((msg + "-in2").getBytes()));
+                        }
+                    };
+            ChannelDuplexHandler captureInboundTail = new ChannelDuplexHandler() {
+                @Override
+                public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                    receivedInbound.add(msg);
+                    ReferenceCountUtil.safeRelease(msg);
+                }
+            };
+
+            EmbeddedChannel ch = new EmbeddedChannel(captureInboundTail);
+            ch.attr(PlayerChannelResolver.HOOKED_PLAYER_KEY).set(hookedPlayer);
+            ch.pipeline().addFirst("intave-decoder", disabledHandler);
+            ch.pipeline().addFirst("multi_decoder", multiInboundDecoder);
+
+            ChannelHandlerContext intaveCtx = ch.pipeline().context("intave-decoder");
+            assertNotNull(intaveCtx);
+
+            var fireDisabled = disabledActor.getMethod("fireChannelReadToContext", ChannelHandlerContext.class, ByteBuf.class);
+            var fireAdapterDisabled = disabledActor.getMethod("fireChannelReadViaAdapter", ChannelHandlerContext.class, ByteBuf.class);
+            var firePeDisabled = disabledActor.getMethod(
+                    "fireChannelReadViaSharedPeOperator", Class.class, Channel.class, String.class, Object.class
+            );
+            var fireEnabled = enabledActor.getMethod("fireChannelReadToContext", ChannelHandlerContext.class, ByteBuf.class);
+            var firePeEnabled = enabledActor.getMethod(
+                    "fireChannelReadViaSharedPeOperator", Class.class, Channel.class, String.class, Object.class
+            );
+
+            try {
+                // 1. Direct non-head ctx.fireChannelRead from disabled plugin (direct, ChannelInboundHandlerAdapter.super,
+                // and standalone PacketEvents ChannelOperatorModernImpl.fireChannelReadInContext) is blocked & released
+                ByteBuf injected1 = Unpooled.buffer(4).writeInt(11);
+                fireDisabled.invoke(null, intaveCtx, injected1);
+                ch.runPendingTasks();
+                assertEquals(0, injected1.refCnt());
+                assertTrue(receivedInbound.isEmpty());
+
+                ByteBuf injected2 = Unpooled.buffer(4).writeInt(12);
+                fireAdapterDisabled.invoke(null, intaveCtx, injected2);
+                ch.runPendingTasks();
+                assertEquals(0, injected2.refCnt());
+                assertTrue(receivedInbound.isEmpty());
+
+                ByteBuf injected3 = Unpooled.buffer(4).writeInt(13);
+                firePeDisabled.invoke(null, peOperatorClass, ch, "intave-decoder", injected3);
+                ch.runPendingTasks();
+                assertEquals(0, injected3.refCnt());
+                assertTrue(receivedInbound.isEmpty());
+
+                // 2. Enabled plugin injecting via the exact same paths is allowed
+                ByteBuf enabledIn1 = Unpooled.buffer(4).writeInt(21);
+                fireEnabled.invoke(null, intaveCtx, enabledIn1);
+                ch.runPendingTasks();
+                assertEquals(1, receivedInbound.size());
+                assertSame(enabledIn1, receivedInbound.getFirst());
+                receivedInbound.clear();
+
+                ByteBuf enabledIn2 = Unpooled.buffer(4).writeInt(22);
+                firePeEnabled.invoke(null, peOperatorClass, ch, "intave-decoder", enabledIn2);
+                ch.runPendingTasks();
+                assertEquals(1, receivedInbound.size());
+                assertSame(enabledIn2, receivedInbound.getFirst());
+                receivedInbound.clear();
+
+                // 3. Normal inbound traffic (HeadContext + multi-output MessageToMessageDecoder + bypassed disabled handler)
+                // passes cleanly even with a disabled plugin frame deeper on the call stack
+                Runnable inboundPacket = () -> ch.writeInbound("inbound-bundle");
+                disabledActor.getMethod("triggerServerActionOnStack", Runnable.class).invoke(null, inboundPacket);
+                ch.runPendingTasks();
+                assertEquals(2, receivedInbound.size());
+                receivedInbound.clear();
+
+                // 4. Behavioral proof of O(1) activeInboundCtx fast-path + cross-context block + throw recovery
+                ByteBuf crossCtxInboundLeak = Unpooled.buffer(4).writeInt(31);
+                ch.pipeline().addBefore("intave-decoder", "active_inbound_probe", new ChannelDuplexHandler() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+                        if (msg instanceof ByteBuf buf) {
+                            // Injecting into a DIFFERENT ctx (intaveCtx != activeInboundCtx) must still be blocked
+                            fireDisabled.invoke(null, intaveCtx, crossCtxInboundLeak);
+                            // Forwarding on OWN active ctx hits O(1) activeInboundCtx fast-path without StackWalker
+                            fireDisabled.invoke(null, ctx, buf);
+                            return;
+                        }
+                        super.channelRead(ctx, msg);
+                    }
+                });
+                ByteBuf legitInbound = Unpooled.buffer(4).writeInt(30);
+                ch.writeInbound(legitInbound);
+                ch.runPendingTasks();
+                assertEquals(0, crossCtxInboundLeak.refCnt());
+                assertEquals(1, receivedInbound.size());
+                assertSame(legitInbound, receivedInbound.getFirst());
+                receivedInbound.clear();
+                ch.pipeline().remove("active_inbound_probe");
+
+                ch.pipeline().addBefore("intave-decoder", "throwing_inbound_probe", new ChannelDuplexHandler() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        ReferenceCountUtil.safeRelease(msg);
+                        throw new IllegalStateException("simulated decoder failure");
+                    }
+                });
+                ChannelHandlerContext throwingInCtx = ch.pipeline().context("throwing_inbound_probe");
+                try {
+                    ch.writeInbound(Unpooled.buffer(4).writeInt(32));
+                } catch (IllegalStateException ignored) {
+                }
+                ByteBuf postThrowInbound = Unpooled.buffer(4).writeInt(33);
+                fireDisabled.invoke(null, throwingInCtx, postThrowInbound);
+                ch.runPendingTasks();
+                assertEquals(0, postThrowInbound.refCnt());
+                assertTrue(receivedInbound.isEmpty());
+                ch.pipeline().remove("throwing_inbound_probe");
+
+                // 5. Disabled plugin ChannelHandler calling its own close()/disconnect()/super.close() directly
+                // (outside Netty pipeline close propagation) must be BLOCKED
+                ChannelPromise closePromise1 = intaveCtx.newPromise();
+                disabledActor.getMethod("closeViaHandlerCloseMethod", ChannelHandlerContext.class, ChannelPromise.class)
+                        .invoke(null, intaveCtx, closePromise1);
+                ch.runPendingTasks();
+                assertTrue(closePromise1.isSuccess());
+                assertTrue(ch.isOpen(), "Direct ChannelHandler#close() from disabled plugin must be blocked");
+
+                ChannelPromise disconnectPromise = intaveCtx.newPromise();
+                disabledActor.getMethod("disconnectViaHandlerDisconnectMethod", ChannelHandlerContext.class, ChannelPromise.class)
+                        .invoke(null, intaveCtx, disconnectPromise);
+                ch.runPendingTasks();
+                assertTrue(disconnectPromise.isSuccess());
+                assertTrue(ch.isOpen(), "Direct ChannelHandler#disconnect() from disabled plugin must be blocked");
+
+                ChannelPromise superClosePromise = intaveCtx.newPromise();
+                disabledActor.getMethod("closeViaSuperCloseMethod", ChannelHandlerContext.class, ChannelPromise.class)
+                        .invoke(null, intaveCtx, superClosePromise);
+                ch.runPendingTasks();
+                assertTrue(superClosePromise.isSuccess());
+                assertTrue(ch.isOpen(), "Direct super.close() from disabled plugin must be blocked");
+
+                // 6. Exception inside NMS Connection channel.writeAndFlush before entering TailContext must still clear
+                // internalNmsWrite (even when Connection itself catches the RuntimeException)
+                Channel throwingChannel = (Channel) java.lang.reflect.Proxy.newProxyInstance(
+                        parentLoader,
+                        new Class<?>[]{Channel.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("writeAndFlush")) {
+                                throw new IllegalStateException("simulated proxy channel failure");
+                            }
+                            return null;
+                        }
+                );
+                net.minecraft.network.Connection failingConn = new net.minecraft.network.Connection(throwingChannel, bukkitPlayer);
+                failingConn.sendSwallowingChannelError(new net.minecraft.network.Connection.SimulatedPingPayload(-1));
+
+                var leakedPacketAfterThrow = new net.minecraft.network.Connection.SimulatedPingPayload(-2);
+                disabledActor.getMethod("directWriteNmsPacket", Channel.class, Object.class)
+                        .invoke(null, ch, leakedPacketAfterThrow);
+                ch.runPendingTasks();
+                assertNull(ch.readOutbound(), "internalNmsWrite must not leak across a throwing NMS channel.writeAndFlush");
+
+                // 7. Server-initiated ch.close() propagating through disabled handler still closes the channel
+                ch.close();
+                ch.runPendingTasks();
+                assertFalse(ch.isOpen());
+            } finally {
+                ch.finish();
+                playerRegistry.unregisterPlayer(bukkitPlayer);
+                pluginRegistry.handlePluginDisable(disabledPlugin);
+                pluginRegistry.handlePluginDisable(enabledPlugin);
+                pluginRegistry.handlePluginDisable(sharedPe);
+            }
+        }
+    }
 }

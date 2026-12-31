@@ -75,6 +75,13 @@ public final class NettyPipelinePatch extends ClassPatch {
         }
     };
 
+    private static final ClassValue<Boolean> HEAD_CONTEXT_CACHE = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> contextClass) {
+            return contextClass.getName().endsWith("$HeadContext");
+        }
+    };
+
     private static final ClassValue<Boolean> NMS_PACKET_CACHE = new ClassValue<>() {
         @Override
         protected Boolean computeValue(Class<?> msgClass) {
@@ -132,6 +139,7 @@ public final class NettyPipelinePatch extends ClassPatch {
     };
 
     private final FastThreadLocal<ChannelHandlerContext> activeOutboundCtx = new FastThreadLocal<>();
+    private final FastThreadLocal<ChannelHandlerContext> activeInboundCtx = new FastThreadLocal<>();
 
     private final ConcurrentMap<ChannelHandlerContext, Plugin> contextToPlugin =
             new MapMaker().weakKeys().makeMap();
@@ -170,6 +178,7 @@ public final class NettyPipelinePatch extends ClassPatch {
         hasFallbackContexts = false;
         internalNmsWrite.remove();
         activeOutboundCtx.remove();
+        activeInboundCtx.remove();
     }
 
     @Override
@@ -247,6 +256,15 @@ public final class NettyPipelinePatch extends ClassPatch {
                             1
                     );
                     mb.transformCode(codeModel, outboundGuard.andThen(handlerCallsTransform));
+                } else if (name.equals("fireChannelRead")
+                        && desc.equals("(Ljava/lang/Object;)Lio/netty/channel/ChannelHandlerContext;")) {
+                    CodeTransform inboundGuard = CodeTransforms.guardThisReturnEntry(
+                            HookIds.GUARD_NETTY_INBOUND_FIRE_READ,
+                            ArgSpec.thisRef(),
+                            ArgSpec.param(0),
+                            ArgSpec.nullConst()
+                    );
+                    mb.transformCode(codeModel, inboundGuard.andThen(handlerCallsTransform));
                 } else if ((name.equals("close") || name.equals("disconnect"))
                         && desc.equals("(Lio/netty/channel/ChannelPromise;)Lio/netty/channel/ChannelFuture;")) {
                     // Note: 0-arg close() and disconnect() always delegate to their 1-arg ChannelPromise overloads
@@ -319,7 +337,7 @@ public final class NettyPipelinePatch extends ClassPatch {
         if (hookedPlayer == null || !hookedPlayer.hasAnyDisabledPlugin()) {
             return false;
         }
-        Plugin caller = PluginCallerResolver.resolveDirectOutboundWriteCaller(pluginRegistry, selfClassLoader);
+        Plugin caller = PluginCallerResolver.resolveDirectNettyContextCaller(pluginRegistry, selfClassLoader);
         if (caller != null && !hookedPlayer.isPluginEnabled(caller)) {
             if (config.isDebug()) {
                 String desc = msg instanceof ByteBuf buf
@@ -333,6 +351,47 @@ public final class NettyPipelinePatch extends ClassPatch {
             if (promiseObj instanceof ChannelPromise promise) {
                 promise.trySuccess();
             }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Intercepts direct non-head {@code ctx.fireChannelRead(msg)} inbound packet injections initiated by
+     * disabled plugins outside normal inbound pipeline dispatch (including calls via PacketEvents
+     * {@code ChannelHelper#fireChannelReadInContext}).
+     */
+    public boolean handleInboundFireRead(Object ctxObj, Object msg) {
+        if (ctxObj == null) {
+            return false;
+        }
+        if (HEAD_CONTEXT_CACHE.get(ctxObj.getClass()) || ctxObj == activeInboundCtx.get()) {
+            return false;
+        }
+        if (msg == null || !pluginRegistry.hasHookedPlugins()) {
+            return false;
+        }
+        if (!(msg instanceof ByteBuf) && !NMS_PACKET_CACHE.get(msg.getClass())) {
+            return false;
+        }
+        if (!(ctxObj instanceof ChannelHandlerContext ctx)) {
+            return false;
+        }
+        HookedPlayer hookedPlayer = PlayerChannelResolver.getHookedPlayer(ctx.channel());
+        if (hookedPlayer == null || !hookedPlayer.hasAnyDisabledPlugin()) {
+            return false;
+        }
+        Plugin caller = PluginCallerResolver.resolveDirectNettyContextCaller(pluginRegistry, selfClassLoader);
+        if (caller != null && !hookedPlayer.isPluginEnabled(caller)) {
+            if (config.isDebug()) {
+                String desc = msg instanceof ByteBuf buf
+                        ? "raw ByteBuf (" + buf.readableBytes() + " bytes)"
+                        : "NMS packet " + msg.getClass().getSimpleName();
+                logger.info("[Debug] Blocked " + caller.getName()
+                        + " from injecting inbound " + desc
+                        + " for player " + hookedPlayer.getName());
+            }
+            ReferenceCountUtil.safeRelease(msg);
             return true;
         }
         return false;
@@ -438,7 +497,13 @@ public final class NettyPipelinePatch extends ClassPatch {
                 activeOutboundCtx.set(prevOutbound);
             }
         } else {
-            ((ChannelInboundHandler) handlerObj).channelRead(ctx, msg);
+            ChannelHandlerContext prevInbound = activeInboundCtx.get();
+            activeInboundCtx.set(ctx);
+            try {
+                ((ChannelInboundHandler) handlerObj).channelRead(ctx, msg);
+            } finally {
+                activeInboundCtx.set(prevInbound);
+            }
         }
     }
 
@@ -463,7 +528,13 @@ public final class NettyPipelinePatch extends ClassPatch {
                 activeOutboundCtx.set(prevOutbound);
             }
         } else {
-            ctx.fireChannelRead(msg);
+            ChannelHandlerContext prevInbound = activeInboundCtx.get();
+            activeInboundCtx.set(ctx);
+            try {
+                ctx.fireChannelRead(msg);
+            } finally {
+                activeInboundCtx.set(prevInbound);
+            }
         }
     }
 }
