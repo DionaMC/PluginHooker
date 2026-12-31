@@ -55,18 +55,6 @@ public final class PluginCallerResolver {
             "User"
     );
 
-    private static final Set<String> CODEC_FORWARDING_METHODS = Set.of(
-            "write",
-            "encode",
-            "decode",
-            "channelRead",
-            "handleClientBoundPacket",
-            "handleServerBoundPacket",
-            "handleCompression",
-            "compress",
-            "decompress"
-    );
-
     private static final ClassValue<Integer> CLASS_FLAGS = new ClassValue<>() {
         @Override
         protected Integer computeValue(Class<?> clazz) {
@@ -82,8 +70,7 @@ public final class PluginCallerResolver {
                 if (name.equals("io.netty.channel.AbstractChannelHandlerContext")) {
                     flags |= FLAG_ABSTRACT_HANDLER_CTX;
                 }
-                if (ChannelHandler.class.isAssignableFrom(clazz)
-                        && !name.startsWith("io.netty.channel.DefaultChannelPipeline$")) {
+                if (name.startsWith("io.netty.handler.") && ChannelHandler.class.isAssignableFrom(clazz)) {
                     flags |= FLAG_NETTY_CODEC_HANDLER;
                 }
             }
@@ -350,42 +337,14 @@ public final class PluginCallerResolver {
      * {@code ctx.write/writeAndFlush(msg)} call (including calls routed through standalone or shaded
      * PacketEvents {@code ChannelHelper}).
      */
-    public static Plugin resolveDirectOutboundWriteCaller(
-            PluginRegistry registry,
-            ClassLoader selfLoader,
-            boolean fromTailContext
-    ) {
+    public static Plugin resolveDirectOutboundWriteCaller(PluginRegistry registry, ClassLoader selfLoader) {
         if (!registry.hasHookedPlugins()) {
             return null;
         }
-        if (fromTailContext) {
-            return CLASS_STACK_WALKER.walk(frames -> {
-                var iterator = frames.iterator();
-                while (iterator.hasNext()) {
-                    Class<?> callerClass = iterator.next().getDeclaringClass();
-                    ClassLoader loader = callerClass.getClassLoader();
-                    if (loader == null || loader == selfLoader) {
-                        continue;
-                    }
-                    int flags = CLASS_FLAGS.get(callerClass);
-                    if ((flags & (FLAG_NETTY | FLAG_SELF_PACKAGE)) != 0) {
-                        continue;
-                    }
-                    Object step = resolveWriteLoaderStep(registry, loader, flags);
-                    if (step == CONTINUE_WALK) {
-                        continue;
-                    }
-                    return (Plugin) step;
-                }
-                return null;
-            });
-        }
-
-        return METHOD_STACK_WALKER.walk(frames -> {
+        return CLASS_STACK_WALKER.walk(frames -> {
             var iterator = frames.iterator();
             while (iterator.hasNext()) {
-                StackWalker.StackFrame frame = iterator.next();
-                Class<?> callerClass = frame.getDeclaringClass();
+                Class<?> callerClass = iterator.next().getDeclaringClass();
                 ClassLoader loader = callerClass.getClassLoader();
                 if (loader == null || loader == selfLoader) {
                     continue;
@@ -396,9 +355,6 @@ public final class PluginCallerResolver {
                 }
                 if ((flags & (FLAG_NETTY | FLAG_SELF_PACKAGE)) != 0) {
                     continue;
-                }
-                if (CODEC_FORWARDING_METHODS.contains(frame.getMethodName())) {
-                    return null;
                 }
                 Object step = resolveWriteLoaderStep(registry, loader, flags);
                 if (step == CONTINUE_WALK) {

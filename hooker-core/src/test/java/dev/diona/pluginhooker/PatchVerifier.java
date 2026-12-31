@@ -216,22 +216,43 @@ public final class PatchVerifier {
     private static void verifyExpectedHookIds(String envName, String internalName, byte[] transformedBytes) {
         if (internalName.equals("io/netty/channel/AbstractChannelHandlerContext")) {
             ClassModel model = ClassFile.of().parse(transformedBytes);
-            int expectedWriteOneArgHook = envName.startsWith("Paper ")
-                    ? HookIds.GUARD_NETTY_OUTBOUND_WRITE
-                    : HookIds.GUARD_NETTY_OUTBOUND_WRITE_NON_TAIL;
+            boolean expectWriteOneArgGuard = envName.startsWith("Paper ");
             boolean foundWriteOneArg = false;
+            boolean foundWriteTwoArg = false;
+            boolean foundWriteAndFlushOneArg = false;
+            boolean foundWriteAndFlushTwoArg = false;
             for (MethodModel method : model.methods()) {
-                if (method.methodName().equalsString("write")
-                        && method.methodType().equalsString("(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;")) {
+                String name = method.methodName().stringValue();
+                String desc = method.methodType().stringValue();
+                if (name.equals("write") && desc.equals("(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;")) {
                     foundWriteOneArg = true;
-                    if (!containsIntConstant(method, expectedWriteOneArgHook)) {
-                        throw new AssertionError("[" + envName + "] AbstractChannelHandlerContext.write(Object) missing expected hookId "
-                                + expectedWriteOneArgHook);
+                    boolean hasGuard = containsIntConstant(method, HookIds.GUARD_NETTY_OUTBOUND_WRITE);
+                    if (hasGuard != expectWriteOneArgGuard) {
+                        throw new AssertionError("[" + envName + "] AbstractChannelHandlerContext.write(Object) guard presence mismatch: expected="
+                                + expectWriteOneArgGuard + ", actual=" + hasGuard);
+                    }
+                } else if (name.equals("write")
+                        && desc.equals("(Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)Lio/netty/channel/ChannelFuture;")) {
+                    foundWriteTwoArg = true;
+                    if (!containsIntConstant(method, HookIds.GUARD_NETTY_OUTBOUND_WRITE)) {
+                        throw new AssertionError("[" + envName + "] AbstractChannelHandlerContext.write(Object, ChannelPromise) missing GUARD_NETTY_OUTBOUND_WRITE");
+                    }
+                } else if (name.equals("writeAndFlush")
+                        && desc.equals("(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;")) {
+                    foundWriteAndFlushOneArg = true;
+                    if (containsIntConstant(method, HookIds.GUARD_NETTY_OUTBOUND_WRITE)) {
+                        throw new AssertionError("[" + envName + "] Delegating AbstractChannelHandlerContext.writeAndFlush(Object) must not duplicate GUARD_NETTY_OUTBOUND_WRITE");
+                    }
+                } else if (name.equals("writeAndFlush")
+                        && desc.equals("(Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)Lio/netty/channel/ChannelFuture;")) {
+                    foundWriteAndFlushTwoArg = true;
+                    if (!containsIntConstant(method, HookIds.GUARD_NETTY_OUTBOUND_WRITE)) {
+                        throw new AssertionError("[" + envName + "] AbstractChannelHandlerContext.writeAndFlush(Object, ChannelPromise) missing GUARD_NETTY_OUTBOUND_WRITE");
                     }
                 }
             }
-            if (!foundWriteOneArg) {
-                throw new AssertionError("[" + envName + "] Missing write(Object) on AbstractChannelHandlerContext");
+            if (!foundWriteOneArg || !foundWriteTwoArg || !foundWriteAndFlushOneArg || !foundWriteAndFlushTwoArg) {
+                throw new AssertionError("[" + envName + "] Missing expected write/writeAndFlush overloads on AbstractChannelHandlerContext");
             }
         } else if (internalName.endsWith("/entity/CraftPlayer")) {
             ClassModel model = ClassFile.of().parse(transformedBytes);

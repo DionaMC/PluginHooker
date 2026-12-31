@@ -8,7 +8,6 @@ import dev.diona.pluginhooker.patch.impl.BukkitApiPatch;
 import dev.diona.pluginhooker.patch.impl.BukkitEventPatch;
 import dev.diona.pluginhooker.patch.impl.BukkitLookupPatch;
 import dev.diona.pluginhooker.patch.impl.NettyPipelinePatch;
-import dev.diona.pluginhooker.patch.impl.NettyPipelinePatch.WriteContextScope;
 import dev.diona.pluginhooker.patch.impl.NmsConnectionPatch;
 import dev.diona.pluginhooker.patch.impl.PacketEventsPatch;
 import dev.diona.pluginhooker.patch.impl.ProtocolLibPatch;
@@ -196,9 +195,7 @@ public final class PatchManager {
             case HookIds.GUARD_NMS_DISCONNECT -> nmsConnectionPatch.handleDisconnect(arg0, arg1, arg2);
             case HookIds.GUARD_PROTOCOLLIB_SEND_PACKET -> protocolLibPatch.handleSendOrReceivePacket(arg0, arg1);
             case HookIds.GUARD_PACKETEVENTS_SEND_PACKET -> packetEventsPatch.handleSendPacket(arg0, arg1, arg2);
-            case HookIds.GUARD_NETTY_OUTBOUND_WRITE -> nettyPipelinePatch.handleOutboundWrite(arg0, arg1, arg2, WriteContextScope.ANY);
-            case HookIds.GUARD_NETTY_OUTBOUND_WRITE_TAIL -> nettyPipelinePatch.handleOutboundWrite(arg0, arg1, arg2, WriteContextScope.TAIL_ONLY);
-            case HookIds.GUARD_NETTY_OUTBOUND_WRITE_NON_TAIL -> nettyPipelinePatch.handleOutboundWrite(arg0, arg1, arg2, WriteContextScope.NON_TAIL_ONLY);
+            case HookIds.GUARD_NETTY_OUTBOUND_WRITE -> nettyPipelinePatch.handleOutboundWrite(arg0, arg1, arg2);
             case HookIds.GUARD_NETTY_CLOSE -> nettyPipelinePatch.handleChannelClose(arg0, arg1);
             default -> false;
         };

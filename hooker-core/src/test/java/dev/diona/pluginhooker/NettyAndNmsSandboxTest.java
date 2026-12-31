@@ -352,4 +352,237 @@ class NettyAndNmsSandboxTest {
             }
         }
     }
+
+    @Test
+    void nonTailTwoArgContextWritesAndActiveOutboundFastPath() throws Exception {
+        try (ChildFirstActorLoader disabledLoader = new ChildFirstActorLoader(parentLoader, "testplugin.");
+             ChildFirstActorLoader enabledLoader = new ChildFirstActorLoader(parentLoader, "testplugin.")) {
+            Plugin disabledPlugin = SandboxTestFixtures.createMockPlugin(disabledLoader, "DisabledIntave");
+            disabledLoader.setPlugin(disabledPlugin);
+            Plugin enabledPlugin = SandboxTestFixtures.createMockPlugin(enabledLoader, "EnabledIntave");
+            enabledLoader.setPlugin(enabledPlugin);
+
+            pluginRegistry.registerPlugin(disabledPlugin, HookMode.WHITELIST);
+            pluginRegistry.registerPlugin(enabledPlugin, HookMode.WHITELIST);
+
+            Class<?> disabledActor = Class.forName("testplugin.MockNettyPluginActor", true, disabledLoader);
+            Class<?> enabledActor = Class.forName("testplugin.MockNettyPluginActor", true, enabledLoader);
+            ChannelDuplexHandler disabledEncoder = (ChannelDuplexHandler) disabledActor.getDeclaredConstructor().newInstance();
+
+            UUID playerUuid = UUID.randomUUID();
+            Player bukkitPlayer = SandboxTestFixtures.createStubPlayer(playerUuid, "IntaveTestPlayer");
+            HookedPlayer hookedPlayer = playerRegistry.registerPlayer(bukkitPlayer);
+            hookedPlayer.enablePlugin(enabledPlugin);
+
+            java.util.List<Object> downstreamWrites = new java.util.ArrayList<>();
+            ChannelDuplexHandler captureDownstream = new ChannelDuplexHandler() {
+                @Override
+                public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                    downstreamWrites.add(msg);
+                    super.write(ctx, msg, promise);
+                }
+            };
+            io.netty.handler.codec.MessageToMessageEncoder<String> multiOutputEncoder =
+                    new io.netty.handler.codec.MessageToMessageEncoder<>(String.class) {
+                        @Override
+                        protected void encode(ChannelHandlerContext ctx, String msg, java.util.List<Object> out) {
+                            out.add(Unpooled.copiedBuffer((msg + "-1").getBytes()));
+                            out.add(Unpooled.copiedBuffer((msg + "-2").getBytes()));
+                        }
+                    };
+
+            EmbeddedChannel ch = new EmbeddedChannel(captureDownstream);
+            ch.attr(PlayerChannelResolver.HOOKED_PLAYER_KEY).set(hookedPlayer);
+            ch.pipeline().addLast("intave-encoder", disabledEncoder);
+            ch.pipeline().addLast("multi_encoder", multiOutputEncoder);
+
+            ChannelHandlerContext intaveCtx = ch.pipeline().context("intave-encoder");
+            assertNotNull(intaveCtx);
+
+            var forwardDisabled = disabledActor.getMethod(
+                    "forwardToContext", ChannelHandlerContext.class, ByteBuf.class, ChannelPromise.class
+            );
+            var ownWriteDisabled = disabledActor.getMethod(
+                    "sendViaOwnWriteMethod", ChannelHandlerContext.class, ByteBuf.class, ChannelPromise.class
+            );
+            var superWriteDisabled = disabledActor.getMethod(
+                    "sendViaSuperWriteMethod", ChannelHandlerContext.class, ByteBuf.class, ChannelPromise.class
+            );
+            var oneArgDisabled = disabledActor.getMethod(
+                    "writeOneArgToContext", ChannelHandlerContext.class, ByteBuf.class
+            );
+            var forwardEnabled = enabledActor.getMethod(
+                    "forwardToContext", ChannelHandlerContext.class, ByteBuf.class, ChannelPromise.class
+            );
+            var ownWriteEnabled = enabledActor.getMethod(
+                    "sendViaOwnWriteMethod", ChannelHandlerContext.class, ByteBuf.class, ChannelPromise.class
+            );
+            var superWriteEnabled = enabledActor.getMethod(
+                    "sendViaSuperWriteMethod", ChannelHandlerContext.class, ByteBuf.class, ChannelPromise.class
+            );
+
+            try {
+                // 1. Disabled plugin non-tail 2-arg ctx.write(buf, promise) via Sender.send -> Sender.forward
+                ByteBuf silentNewPromiseBuf = Unpooled.buffer(4).writeInt(1001);
+                ChannelPromise silentPromise = intaveCtx.newPromise();
+                Object silentRet = forwardDisabled.invoke(null, intaveCtx, silentNewPromiseBuf, silentPromise);
+                ch.runPendingTasks();
+                assertSame(silentPromise, silentRet);
+                assertTrue(silentPromise.isSuccess());
+                assertEquals(0, silentNewPromiseBuf.refCnt());
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                ByteBuf silentVoidPromiseBuf = Unpooled.buffer(4).writeInt(1002);
+                Object silentVoidRet = forwardDisabled.invoke(null, intaveCtx, silentVoidPromiseBuf, intaveCtx.voidPromise());
+                ch.runPendingTasks();
+                assertSame(intaveCtx.voidPromise(), silentVoidRet);
+                assertEquals(0, silentVoidPromiseBuf.refCnt());
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                ByteBuf oneArgBuf = Unpooled.buffer(4).writeInt(1003);
+                oneArgDisabled.invoke(null, intaveCtx, oneArgBuf);
+                ch.runPendingTasks();
+                assertEquals(0, oneArgBuf.refCnt());
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                // 2. Disabled plugin non-tail 2-arg ctx.write(buf, promise) via Sender.send -> this.write -> ctx.write
+                // (top non-Netty frame method name is "write", must still be blocked when outside activeOutboundCtx)
+                ByteBuf nonSilentNewPromiseBuf = Unpooled.buffer(4).writeInt(2001);
+                ChannelPromise nonSilentPromise = intaveCtx.newPromise();
+                ownWriteDisabled.invoke(null, intaveCtx, nonSilentNewPromiseBuf, nonSilentPromise);
+                ch.runPendingTasks();
+                assertTrue(nonSilentPromise.isSuccess());
+                assertEquals(0, nonSilentNewPromiseBuf.refCnt());
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                ByteBuf nonSilentVoidPromiseBuf = Unpooled.buffer(4).writeInt(2002);
+                ownWriteDisabled.invoke(null, intaveCtx, nonSilentVoidPromiseBuf, intaveCtx.voidPromise());
+                ch.runPendingTasks();
+                assertEquals(0, nonSilentVoidPromiseBuf.refCnt());
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                // 3. Disabled plugin non-tail 2-arg ctx.write(buf, promise) via Sender.send -> super.write (ChannelOutboundHandlerAdapter)
+                ByteBuf superWriteBuf = Unpooled.buffer(4).writeInt(2003);
+                ChannelPromise superPromise = intaveCtx.newPromise();
+                superWriteDisabled.invoke(null, intaveCtx, superWriteBuf, superPromise);
+                ch.runPendingTasks();
+                assertTrue(superPromise.isSuccess());
+                assertEquals(0, superWriteBuf.refCnt());
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+
+                // 4. Enabled plugin using the exact same non-tail 2-arg call paths is allowed
+                ByteBuf enabledSilentBuf = Unpooled.buffer(4).writeInt(3001);
+                ChannelPromise enabledSilentPromise = intaveCtx.newPromise();
+                forwardEnabled.invoke(null, intaveCtx, enabledSilentBuf, enabledSilentPromise);
+                ch.runPendingTasks();
+                assertTrue(enabledSilentPromise.isSuccess());
+                assertEquals(1, downstreamWrites.size());
+                assertSame(enabledSilentBuf, downstreamWrites.getFirst());
+                ReferenceCountUtil.safeRelease(ch.readOutbound());
+                downstreamWrites.clear();
+
+                ByteBuf enabledOwnWriteBuf = Unpooled.buffer(4).writeInt(3002);
+                ChannelPromise enabledOwnWritePromise = intaveCtx.newPromise();
+                ownWriteEnabled.invoke(null, intaveCtx, enabledOwnWriteBuf, enabledOwnWritePromise);
+                ch.runPendingTasks();
+                assertTrue(enabledOwnWritePromise.isSuccess());
+                assertEquals(1, downstreamWrites.size());
+                assertSame(enabledOwnWriteBuf, downstreamWrites.getFirst());
+                ReferenceCountUtil.safeRelease(ch.readOutbound());
+                downstreamWrites.clear();
+
+                ByteBuf enabledSuperWriteBuf = Unpooled.buffer(4).writeInt(3003);
+                superWriteEnabled.invoke(null, intaveCtx, enabledSuperWriteBuf, intaveCtx.voidPromise());
+                ch.runPendingTasks();
+                assertEquals(1, downstreamWrites.size());
+                assertSame(enabledSuperWriteBuf, downstreamWrites.getFirst());
+                ReferenceCountUtil.safeRelease(ch.readOutbound());
+                downstreamWrites.clear();
+
+                // 5. Normal pipeline forwarding through MessageToMessageEncoder (writePromiseCombiner multi-output)
+                // and bypassed disabled handler passes cleanly without false-blocking
+                ChannelPromise bundlePromise = ch.newPromise();
+                Runnable serverBundleWrite = () -> ch.writeAndFlush("bundle", bundlePromise);
+                disabledActor.getMethod("triggerServerActionOnStack", Runnable.class)
+                        .invoke(null, serverBundleWrite);
+                ch.runPendingTasks();
+                assertTrue(bundlePromise.isSuccess());
+                assertEquals(2, downstreamWrites.size());
+                downstreamWrites.clear();
+                while (true) {
+                    Object out = ch.readOutbound();
+                    if (out == null) {
+                        break;
+                    }
+                    ReferenceCountUtil.safeRelease(out);
+                }
+
+                // 6. Behavioral proof of O(1) activeOutboundCtx fast-path:
+                // - Forwarding on the handler's OWN active ctx skips StackWalker (allowed even if helper is in disabledLoader)
+                // - Writing on a DIFFERENT ctx (intaveCtx != activeOutboundCtx) during the same dispatch is STILL blocked
+                ByteBuf crossCtxLeakBuf = Unpooled.buffer(4).writeInt(4002);
+                ChannelPromise crossCtxLeakPromise = intaveCtx.newPromise();
+                ch.pipeline().addLast("active_ctx_probe", new ChannelDuplexHandler() {
+                    @Override
+                    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                        if (msg instanceof ByteBuf buf) {
+                            // Cross-context leak by disabled plugin must still be blocked
+                            forwardDisabled.invoke(null, intaveCtx, crossCtxLeakBuf, crossCtxLeakPromise);
+                            // Same-context forwarding hits O(1) activeOutboundCtx fast-path without StackWalker
+                            forwardDisabled.invoke(null, ctx, buf, promise);
+                            return;
+                        }
+                        super.write(ctx, msg, promise);
+                    }
+                });
+                ByteBuf normalOutboundBuf = Unpooled.buffer(4).writeInt(4001);
+                ChannelFuture normalFuture = ch.writeAndFlush(normalOutboundBuf);
+                ch.runPendingTasks();
+                assertTrue(normalFuture.isSuccess());
+                assertTrue(crossCtxLeakPromise.isSuccess());
+                assertEquals(0, crossCtxLeakBuf.refCnt(), "Cross-context write by disabled plugin must be blocked");
+                assertEquals(1, downstreamWrites.size());
+                assertSame(normalOutboundBuf, downstreamWrites.getFirst());
+                ReferenceCountUtil.safeRelease(ch.readOutbound());
+                downstreamWrites.clear();
+                ch.pipeline().remove("active_ctx_probe");
+
+                // 7. activeOutboundCtx is restored cleanly even when a handler throws during write()
+                ch.pipeline().addLast("throwing_probe", new ChannelDuplexHandler() {
+                    @Override
+                    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                        throw new IllegalStateException("simulated encoder failure");
+                    }
+                });
+                ChannelHandlerContext throwingCtx = ch.pipeline().context("throwing_probe");
+                ByteBuf failBuf = Unpooled.buffer(4).writeInt(5001);
+                ChannelFuture failedFuture = ch.writeAndFlush(failBuf);
+                ch.runPendingTasks();
+                assertFalse(failedFuture.isSuccess());
+                ReferenceCountUtil.safeRelease(failBuf);
+                downstreamWrites.clear();
+
+                // After throwing_probe fails, activeOutboundCtx must be null so direct writes on throwingCtx are blocked
+                ByteBuf postThrowBuf = Unpooled.buffer(4).writeInt(5002);
+                ChannelPromise postThrowPromise = throwingCtx.newPromise();
+                forwardDisabled.invoke(null, throwingCtx, postThrowBuf, postThrowPromise);
+                ch.runPendingTasks();
+                assertTrue(postThrowPromise.isSuccess());
+                assertEquals(0, postThrowBuf.refCnt());
+                assertTrue(downstreamWrites.isEmpty());
+                assertNull(ch.readOutbound());
+            } finally {
+                ch.finish();
+                playerRegistry.unregisterPlayer(bukkitPlayer);
+                pluginRegistry.handlePluginDisable(disabledPlugin);
+                pluginRegistry.handlePluginDisable(enabledPlugin);
+            }
+        }
+    }
 }

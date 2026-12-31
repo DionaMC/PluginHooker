@@ -118,12 +118,6 @@ public final class NettyPipelinePatch extends ClassPatch {
         }
     };
 
-    public enum WriteContextScope {
-        ANY,
-        TAIL_ONLY,
-        NON_TAIL_ONLY
-    }
-
     private final Logger logger;
     private final HookConfig config;
     private final PluginRegistryImpl pluginRegistry;
@@ -136,6 +130,8 @@ public final class NettyPipelinePatch extends ClassPatch {
             return Boolean.FALSE;
         }
     };
+
+    private final FastThreadLocal<ChannelHandlerContext> activeOutboundCtx = new FastThreadLocal<>();
 
     private final ConcurrentMap<ChannelHandlerContext, Plugin> contextToPlugin =
             new MapMaker().weakKeys().makeMap();
@@ -173,6 +169,7 @@ public final class NettyPipelinePatch extends ClassPatch {
         contextToPlugin.clear();
         hasFallbackContexts = false;
         internalNmsWrite.remove();
+        activeOutboundCtx.remove();
     }
 
     @Override
@@ -226,35 +223,12 @@ public final class NettyPipelinePatch extends ClassPatch {
                 var methodOpt = codeModel.parent();
                 String name = methodOpt.map(m -> m.methodName().stringValue()).orElse("");
                 String desc = methodOpt.map(m -> m.methodType().stringValue()).orElse("");
-                if (name.equals("write")
-                        && desc.equals("(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;")) {
-                    // Netty 4.0/4.1 delegates 1-arg write(Object) to 2-arg write(Object, ChannelPromise), so
-                    // TailContext is guarded once at the 2-arg overload. Netty 4.2+ invokes write(Object, boolean,
-                    // ChannelPromise) directly, so both tail and non-tail contexts must be guarded here.
-                    int hookId = delegatesToTwoArgMethod(codeModel, "write")
-                            ? HookIds.GUARD_NETTY_OUTBOUND_WRITE_NON_TAIL
-                            : HookIds.GUARD_NETTY_OUTBOUND_WRITE;
-                    CodeTransform outboundGuard = CodeTransforms.guardNettyChannelFutureEntry(
-                            hookId,
-                            ArgSpec.thisRef(),
-                            ArgSpec.param(0),
-                            ArgSpec.nullConst(),
-                            -1
-                    );
-                    mb.transformCode(codeModel, outboundGuard.andThen(handlerCallsTransform));
-                } else if (name.equals("write")
-                        && desc.equals("(Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)Lio/netty/channel/ChannelFuture;")) {
-                    CodeTransform outboundGuard = CodeTransforms.guardNettyChannelFutureEntry(
-                            HookIds.GUARD_NETTY_OUTBOUND_WRITE_TAIL,
-                            ArgSpec.thisRef(),
-                            ArgSpec.param(0),
-                            ArgSpec.param(1),
-                            1
-                    );
-                    mb.transformCode(codeModel, outboundGuard.andThen(handlerCallsTransform));
-                } else if (name.equals("writeAndFlush")
+                boolean isOutboundWriteMethod = name.equals("write") || name.equals("writeAndFlush");
+                if (isOutboundWriteMethod
                         && desc.equals("(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;")
-                        && !delegatesToTwoArgMethod(codeModel, "writeAndFlush")) {
+                        && !delegatesToTwoArgMethod(codeModel, name)) {
+                    // Netty 4.0/4.1 delegates 1-arg write/writeAndFlush to the 2-arg overload; only guard 1-arg
+                    // when Netty 4.2+ dispatches directly to the internal 3-arg write(Object, boolean, ChannelPromise).
                     CodeTransform outboundGuard = CodeTransforms.guardNettyChannelFutureEntry(
                             HookIds.GUARD_NETTY_OUTBOUND_WRITE,
                             ArgSpec.thisRef(),
@@ -263,7 +237,7 @@ public final class NettyPipelinePatch extends ClassPatch {
                             -1
                     );
                     mb.transformCode(codeModel, outboundGuard.andThen(handlerCallsTransform));
-                } else if (name.equals("writeAndFlush")
+                } else if (isOutboundWriteMethod
                         && desc.equals("(Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)Lio/netty/channel/ChannelFuture;")) {
                     CodeTransform outboundGuard = CodeTransforms.guardNettyChannelFutureEntry(
                             HookIds.GUARD_NETTY_OUTBOUND_WRITE,
@@ -317,16 +291,18 @@ public final class NettyPipelinePatch extends ClassPatch {
      * for both raw {@link ByteBuf}s and NMS {@code Packet} instances (including calls via
      * standalone or shaded PacketEvents {@code ChannelHelper}).
      */
-    public boolean handleOutboundWrite(Object ctxObj, Object msg, Object promiseObj, WriteContextScope scope) {
+    public boolean handleOutboundWrite(Object ctxObj, Object msg, Object promiseObj) {
         if (ctxObj == null) {
             return false;
         }
         boolean isTail = TAIL_CONTEXT_CACHE.get(ctxObj.getClass());
-        if ((scope == WriteContextScope.TAIL_ONLY && !isTail)
-                || (scope == WriteContextScope.NON_TAIL_ONLY && isTail)) {
-            return false;
-        }
-        if (isTail && Boolean.TRUE.equals(internalNmsWrite.get())) {
+        if (!isTail) {
+            // O(1) fast-path allow for normal outbound pipeline forwarding (including bypassed handlers
+            // and multi-output encoders like MessageToMessageEncoder.writePromiseCombiner) without StackWalker.
+            if (ctxObj == activeOutboundCtx.get()) {
+                return false;
+            }
+        } else if (Boolean.TRUE.equals(internalNmsWrite.get())) {
             internalNmsWrite.set(Boolean.FALSE);
             return false;
         }
@@ -343,7 +319,7 @@ public final class NettyPipelinePatch extends ClassPatch {
         if (hookedPlayer == null || !hookedPlayer.hasAnyDisabledPlugin()) {
             return false;
         }
-        Plugin caller = PluginCallerResolver.resolveDirectOutboundWriteCaller(pluginRegistry, selfClassLoader, isTail);
+        Plugin caller = PluginCallerResolver.resolveDirectOutboundWriteCaller(pluginRegistry, selfClassLoader);
         if (caller != null && !hookedPlayer.isPluginEnabled(caller)) {
             if (config.isDebug()) {
                 String desc = msg instanceof ByteBuf buf
@@ -454,7 +430,13 @@ public final class NettyPipelinePatch extends ClassPatch {
         }
 
         if (outbound) {
-            ((ChannelOutboundHandler) handlerObj).write(ctx, msg, (ChannelPromise) promiseObj);
+            ChannelHandlerContext prevOutbound = activeOutboundCtx.get();
+            activeOutboundCtx.set(ctx);
+            try {
+                ((ChannelOutboundHandler) handlerObj).write(ctx, msg, (ChannelPromise) promiseObj);
+            } finally {
+                activeOutboundCtx.set(prevOutbound);
+            }
         } else {
             ((ChannelInboundHandler) handlerObj).channelRead(ctx, msg);
         }
@@ -471,9 +453,15 @@ public final class NettyPipelinePatch extends ClassPatch {
         return hasFallbackContexts ? ActivePlugin.of(contextToPlugin.get(ctx), pluginRegistry) : null;
     }
 
-    private static void bypassHandler(ChannelHandlerContext ctx, Object msg, Object promiseObj, boolean outbound) {
+    private void bypassHandler(ChannelHandlerContext ctx, Object msg, Object promiseObj, boolean outbound) {
         if (outbound) {
-            ctx.write(msg, (ChannelPromise) promiseObj);
+            ChannelHandlerContext prevOutbound = activeOutboundCtx.get();
+            activeOutboundCtx.set(ctx);
+            try {
+                ctx.write(msg, (ChannelPromise) promiseObj);
+            } finally {
+                activeOutboundCtx.set(prevOutbound);
+            }
         } else {
             ctx.fireChannelRead(msg);
         }
