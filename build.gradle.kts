@@ -3,7 +3,7 @@ plugins {
 }
 
 val pluginVersion = providers.gradleProperty("pluginVersion")
-    .orElse("2.1.5")
+    .orElse("2.1.6")
     .get()
 
 allprojects {
